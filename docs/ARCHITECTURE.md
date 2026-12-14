@@ -60,13 +60,14 @@ cmd/cw                    entry point: builds commands.App with the version, run
   `updateSelf` answers an app named there, or a flag only an app's update takes, with where that went
   (`namesSomething` skips the values of `updateValueFlags`; a test keeps that list whole).
 - **An update's build options** — `commands/build.go`. `buildFlags` are pairs (`--tests` / `--no-tests`, a
-  `toggle` each; with neither, nothing is sent and the app's own setting holds), `--test-tags` (given empty: every test)
-  and `--confirm`. `check` refuses what no app makes right before the lookup, `checkFor` what production never
-  runs once the app's environment is known. A clean database is never sent without `confirm_name`: `typeName`
-  asks for the app's name in a terminal, even with `--yes`, or takes `--confirm`; the name typed is the
-  answer, so the change is not asked again. A platform from before build options answers `unknown_parameter`,
-  which `buildOptionsRefused` says as such. `cw mcp` needs nothing of its own: `apps_update` is the platform's
-  tool, and its typed name is a field of the platform's confirmation form.
+  `toggle` each; with neither, nothing is sent and the app's own setting holds), `--test-tags` (refused empty:
+  the platform reads that as not given, the app's own tags) and `--confirm`. `check` refuses what no app makes
+  right before the lookup, `checkFor` what production never runs once the app's environment is known. A clean
+  database is never sent without `confirm_name`: `typeName` asks for the app's name in a terminal, even with
+  `--yes`, or takes `--confirm`; the name typed is the answer, so the change is not asked again. A platform
+  from before build options answers `unknown_parameter`, which `buildOptionsRefused` says as such. `cw mcp`
+  needs nothing of its own: `apps_update` is the platform's tool, and its typed name is a field of the
+  platform's confirmation form.
 - **A change through `cw mcp`** — `mcpbridge/confirm.go`. The platform offers a change only to a 2026-07-28
   request that declares form elicitation, and answers it `input_required` (a form and a signed `requestState`).
   A 2026-07-28 client runs that itself and passes through untouched. For a 2025 client whose `initialize`

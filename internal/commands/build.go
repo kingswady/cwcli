@@ -48,7 +48,8 @@ func (t *toggle) word() string {
 	return ""
 }
 
-// tagsFlag is --test-tags, which may be given empty: every test.
+// tagsFlag is --test-tags; set tells one given empty, which is refused: the
+// platform reads an empty value as not given, the app's own tags, never every test.
 type tagsFlag struct {
 	value string
 	set   bool
@@ -76,7 +77,7 @@ func buildFlagSet(fs *flag.FlagSet) *buildFlags {
 	}
 	b.tests.define(fs, "run the app's Odoo tests with the module update, this run only (never on production)",
 		"run no tests this time, whatever the app's own setting")
-	fs.Var(&b.tags, "test-tags", "the tests to run, as Odoo's --test-tags: `tags` such as /sale,-slow (implies --tests; empty: every test)")
+	fs.Var(&b.tags, "test-tags", "the tests to run, as Odoo's --test-tags: `tags` such as /sale,-slow (implies --tests; left out: the app's own tags)")
 	b.coverage.define(fs, "measure what the tests cover of the app's own code (with tests only; never on production)",
 		"measure no coverage this time")
 	b.clean.define(fs, "drop the app's database and install it again, this run only: development and staging; asks you to type the app's name",
@@ -114,8 +115,12 @@ func (b *buildFlags) check(quick bool) error {
 		}
 	}
 	if given := b.words(); quick && len(given) > 0 {
-		return usagef("a quick update runs no tests, coverage or clean database and pulls no base image: "+
-			"%s needs a full update (leave out --quick)", given[0])
+		return usagef("--quick takes no build options: a quick update runs no tests, coverage or clean database "+
+			"and pulls no base image (leave out %s, or --quick)", given[0])
+	}
+	if b.tags.set && strings.TrimSpace(b.tags.value) == "" {
+		return usagef("--test-tags is empty, which the platform reads as not given: name the tests to run " +
+			"(such as /sale,-slow), or leave it out for the app's own tags")
 	}
 	if b.tags.set && !testTagsPattern.MatchString(b.tags.value) {
 		return usagef("--test-tags takes Odoo's test tags (letters, digits, commas and _ - + . : / *), not %q", b.tags.value)
@@ -162,7 +167,7 @@ func (b *buildFlags) asked() string {
 	switch {
 	case b.tags.value != "":
 		parts = append(parts, fmt.Sprintf("running its tests (%s)", b.tags.value))
-	case b.tests.on || b.tags.set:
+	case b.tests.on:
 		parts = append(parts, "running its tests")
 	case b.tests.off:
 		parts = append(parts, "without its tests")
