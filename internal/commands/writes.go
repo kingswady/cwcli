@@ -268,6 +268,9 @@ type writeCommand struct {
 	finished func(writeAnswer)
 	// first says the run that goes ahead of the change (backup_run_id); nil: a backup.
 	first *firstRun
+	// buildOptions are the flags that put build options in body: a platform
+	// from before them refuses them (buildOptionsRefused).
+	buildOptions []string
 }
 
 // jsonOrWait refuses --json with --wait: one prints the answer, the other follows the run.
@@ -291,7 +294,7 @@ func (a *App) runWrite(c *platform.Client, cmd writeCommand, out output.Table) e
 	}
 	raw, _, err := a.postWrite(c, cmd.path, cmd.body)
 	if err != nil {
-		return writeError(c, cmd.name, err)
+		return writeError(c, cmd.name, buildOptionsRefused(c, cmd.buildOptions, err))
 	}
 	return a.reportWrite(c, cmd, raw, out)
 }
