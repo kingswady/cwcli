@@ -10,7 +10,8 @@ import (
 // The changes that update an app or put it in maintenance: cw maintenance,
 // cw apps update, cw apps update-modules. Like cw backup and cw restart they ask
 // first, send one keyed request and, with --wait, follow what they started —
-// the backup first when one goes ahead of the change.
+// the backup first when one goes ahead of the change. An update's build
+// options (tests, coverage, a clean database, the base image) are build.go's.
 
 // moduleName is what Odoo names a module; anything else is refused before it
 // reaches the platform, which refuses it too.
@@ -174,11 +175,16 @@ func (a *App) updateApp(args []string) error {
 	modules := fs.String("modules", "changed",
 		"the module update that follows: changed (what the pull changed), configured (the app's own scope) or none (--quick only)")
 	backup := backupFlagSet(fs)
+	build := buildFlagSet(fs)
 	narrow := narrowFlags(fs, resourceNamed("apps"), "<app>")
 	fs.Usage = a.writeUsage(fs, "cw apps update <app> [flags]",
 		"Updates the app to its branches' latest code — what the dashboard's Update does: pulled,\n"+
 			"rebuilt and recreated, then its modules updated. --quick pulls and restarts on the same image.\n"+
-			"A production app is backed up first unless --no-backup. Refused while something runs on it.")
+			"A production app is backed up first unless --no-backup. Refused while something runs on it.\n\n"+
+			"The run's tests, coverage, clean database and base image are the app's own settings unless\n"+
+			"--tests, --coverage, --clean-database or --pull-base-image (or their --no-) say otherwise, for\n"+
+			"this run only. Production runs no tests, coverage or clean database. --clean-database asks you\n"+
+			"to type the app's name, even with --yes; from a script, --confirm <app name>.")
 	positional, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -187,7 +193,7 @@ func (a *App) updateApp(args []string) error {
 		fs.Usage()
 		return usagef("name one app: cw apps update <id|name>")
 	}
-	if err := checkUpdateFlags(*quick, *modules, backup); err != nil {
+	if err := checkUpdateFlags(*quick, *modules, backup, build); err != nil {
 		return err
 	}
 	c, out, err := a.writeClient(opts)
@@ -199,28 +205,61 @@ func (a *App) updateApp(args []string) error {
 		return err
 	}
 	s := subjectOf(app, "name")
-	action, what := updateWords(s.name, *quick, *modules)
-	return a.runWrite(c, writeCommand{
+	if err := build.checkFor(s); err != nil {
+		return err
+	}
+	action, what := updateWords(s.name, *quick, *modules, build)
+	cmd := writeCommand{
 		name: "cw apps update", action: action + backup.first(s), path: "/apps/" + id + "/update",
-		body:    backup.add(map[string]any{"quick": *quick, "modules": *modules}),
-		subject: s, opts: opts, started: startedLine(what),
-	}, out)
+		body:    build.add(backup.add(map[string]any{"quick": *quick, "modules": *modules})),
+		subject: s, opts: opts, started: startedLine(what), buildOptions: build.words(),
+	}
+	if build.clean.on {
+		if err := a.nameTyped(&cmd, build.confirm); err != nil {
+			return err
+		}
+	}
+	return a.runWrite(c, cmd, out)
 }
 
-func checkUpdateFlags(quick bool, modules string, backup *backupFlags) error {
+// nameTyped asks for the app's name a clean database takes, and sends it: the
+// name typed is the answer, so the change is not asked again.
+func (a *App) nameTyped(cmd *writeCommand, given string) error {
+	if err := jsonOrWait(cmd.opts); err != nil {
+		return err
+	}
+	name, err := a.typeName(given, cmd.action, cmd.subject)
+	if err != nil {
+		return err
+	}
+	cmd.body["confirm_name"] = name
+	answered := *cmd.opts
+	answered.yes = true
+	cmd.opts = &answered
+	return nil
+}
+
+func checkUpdateFlags(quick bool, modules string, backup *backupFlags, build *buildFlags) error {
 	if modules != "changed" && modules != "configured" && modules != "none" {
 		return usagef("--modules is changed, configured or none, not %q", modules)
 	}
 	if modules == "none" && !quick {
 		return usagef("a full update always updates modules as the app's automation does — --modules none needs --quick")
 	}
+	if err := build.check(quick); err != nil {
+		return err
+	}
 	return backup.check()
 }
 
 // updateWords are the question and the "started" line for an update.
-func updateWords(app string, quick bool, modules string) (action, what string) {
+func updateWords(app string, quick bool, modules string, build *buildFlags) (action, what string) {
+	if !quick && build.clean.on {
+		return fmt.Sprintf("Update %s: pull the latest code, rebuild, drop its database and install it again%s",
+			app, build.asked()), "Update of " + app
+	}
 	if !quick {
-		return fmt.Sprintf("Update %s: pull the latest code, rebuild and update %s", app, updateScopes[modules]),
+		return fmt.Sprintf("Update %s: pull the latest code, rebuild and update %s%s", app, updateScopes[modules], build.asked()),
 			"Update of " + app
 	}
 	tail := "without a module update"

@@ -370,6 +370,7 @@ Change (asks first; --yes from a script; the token needs the function ticked)
   maintenance     Maintenance page on / off  cw maintenance <app> on|off [--wait]
   backups import  Restore a backup file      cw backups import <file> --app <app> [--wait]
   (an update backs a production app up first: --no-backup skips it, --backup asks for it elsewhere)
+  (an update's --tests, --coverage, --clean-database, --pull-base-image: that run only, not the app's settings)
 
 Sign in
   servers ssh     A server's shell, as you   cw servers ssh <server> [-u root] [-- command]: odoo; root on request

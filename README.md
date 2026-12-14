@@ -203,6 +203,8 @@ cw restart shop                  # restart it
 cw runs retry run_4n8x2k7q9mzt   # run a failed run again, from the step that failed
 cw apps update shop              # latest code: pulled, rebuilt, the modules the pull changed updated
 cw apps update shop --quick      # pull and restart on the same image (--modules none: no module update)
+cw apps update shop --tests --test-tags /sale  # …running those Odoo tests, for this update only
+cw apps update shop --clean-database           # …on an empty database: you type the app's name
 cw apps update-modules shop sale stock  # odoo -u of those modules, the code as it is
 cw maintenance shop on           # the maintenance page for its users, until: cw maintenance shop off
 cw backups import ./acme.zip --app shop  # restore a backup file from this computer into the app
@@ -210,7 +212,8 @@ cw restart shop --wait           # …and follow the run until it ends
 ```
 
 Each asks first, naming the app, its project and environment: `Restart shop (Shop / staging)? [y/N]`. A
-change to a production app is confirmed by typing its name; a backup, which changes nothing in the app, by y.
+change to a production app, or an update on a clean database, is confirmed by typing the app's name; a backup,
+which changes nothing in the app, by y.
 From a script — no terminal to ask in — pass `--yes`, or cw refuses (exit 2).
 
 - **Backup** does what the dashboard's Backup does. When a backup of the app already runs, cw says so and
@@ -225,6 +228,17 @@ From a script — no terminal to ask in — pass `--yes`, or cw refuses (exit 2)
   skips it, `--backup` asks for it elsewhere (`--backup-format dump`: the database only). With `--wait`, cw
   follows the backup, then the change; a failed backup leaves the app unchanged. `cw update` is cw's own
   update only: `cw update shop` says to use `cw apps update shop`.
+- **An update's build options** are the app's own settings (Run Odoo Tests, Coverage, Clean Database, Force
+  Pull in its Automation settings) unless a flag says otherwise, for that update only — the app keeps its
+  settings, as with the dashboard's Build dialog: `--tests` / `--no-tests`, `--test-tags /sale,-slow` (Odoo's
+  `--test-tags`; it implies `--tests`), `--coverage` / `--no-coverage`, `--clean-database` /
+  `--no-clean-database`, `--pull-base-image` / `--no-pull-base-image` (the newest base image: Python,
+  libraries, start script). Production never runs tests, coverage or a clean database, and coverage runs only
+  with tests: the platform refuses those, and cw does before asking where it can tell (a production app,
+  `--coverage --no-tests`). `--quick` takes none of them. `--clean-database` drops the app's database and
+  installs it again, in development or staging: cw asks you to type the app's name, even with `--yes`; from a
+  script, `--confirm <app name>` types it ahead. A platform from before build options says it does not take
+  them yet, and nothing is changed.
 - **`cw backups import <file> --app <app>`** replaces the app's database with a backup file from this
   computer: an Odoo backup `.zip` (from Odoo's database manager or Odoo.sh, with or without the filestore), a
   `pg_dump` custom dump (`.dump`) or plain SQL (`.sql`, `.sql.gz`); the platform reads which from the content.
@@ -308,7 +322,9 @@ elicitation), e.g. Claude Code, and only when the token holds them. Each one ask
 "Restart shop (Shop / staging)?", and for a production app its name typed — and runs only once you said yes;
 declining does nothing. The answer comes from that form, never from the agent. A client speaking MCP
 2026-07-28 does the round trip itself; for an older (2025) client `cw mcp` puts the platform's question to it
-as an `elicitation/create` request and hands the answer back.
+as an `elicitation/create` request and hands the answer back. `apps_update` takes the same build options as
+`cw apps update` (`tests`, `test_tags`, `coverage`, `clean_database`, `pull_base_image`); a clean database
+asks you to type the app's name in that form — the agent cannot send it.
 
 ## In CI
 
@@ -319,7 +335,8 @@ cw runs --app shop --state error --json
 ```
 
 `CW_TOKEN` overrides the saved token; `CW_URL` the saved platform. A change from CI needs `--yes`
-(`cw backup shop --yes --wait`). A command the platform does not offer yet
+(`cw backup shop --yes --wait`), and an update on a clean database the app's name
+(`cw apps update shop --clean-database --confirm shop --wait`). A command the platform does not offer yet
 (it runs an older version) says so. A token made before a function existed does not hold it: edit the token in
 My Settings → API Tokens and tick it. Exit codes: `0` success, `1` the platform
 refused or failed (or a run followed with `--wait` failed), `2` a mistake on the command line, `3` `cw attention`
