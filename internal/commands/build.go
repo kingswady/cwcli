@@ -12,12 +12,14 @@ import (
 )
 
 // An update's build options, for that run only (the platform's
-// docs/specs/build-options.md): its Odoo tests, their coverage, a clean
-// database and the newest base image. One left out is the app's own setting,
-// and the app keeps its settings whatever a run asks. The platform holds the
-// limits; cw refuses before asking what it can tell is wrong (production, a
-// quick update, flags that contradict each other), and never sends a clean
-// database without the app's name typed for it.
+// docs/specs/build-options.md and build-tests-first.md): its Odoo tests, the
+// hold until they pass, their coverage and a clean database. One left out is
+// the app's own setting, and the app keeps its settings whatever a run asks.
+// The platform holds the limits; cw refuses before asking what it can tell is
+// wrong (production, a quick update, flags that contradict each other), and
+// never sends a clean database without the app's name typed for it. The base
+// image is no build option: an update builds on the one the app records, and
+// cw apps update-base-image moves it (baseimage.go).
 
 // testTagsPattern is what the platform takes as Odoo's --test-tags: they reach a shell.
 var testTagsPattern = regexp.MustCompile(`^[A-Za-z0-9_.:/+*, -]*$`)
@@ -63,7 +65,7 @@ func (f *tagsFlag) Set(value string) error {
 }
 
 type buildFlags struct {
-	tests, coverage, clean, pull toggle
+	tests, hold, coverage, clean toggle
 	tags                         tagsFlag
 	confirm                      string // the app's name, typed ahead for a clean database
 }
@@ -71,29 +73,31 @@ type buildFlags struct {
 func buildFlagSet(fs *flag.FlagSet) *buildFlags {
 	b := &buildFlags{
 		tests:    toggle{key: "tests", name: "tests"},
+		hold:     toggle{key: "hold_update", name: "hold"},
 		coverage: toggle{key: "coverage", name: "coverage"},
 		clean:    toggle{key: "clean_database", name: "clean-database"},
-		pull:     toggle{key: "pull_base_image", name: "pull-base-image"},
 	}
-	b.tests.define(fs, "run the app's Odoo tests with the module update, this run only (never on production)",
+	b.tests.define(fs, "run the app's Odoo tests, this run only: first on a copy of its database in development and "+
+		"staging once it is deployed, otherwise with the module update (never on production)",
 		"run no tests this time, whatever the app's own setting")
 	fs.Var(&b.tags, "test-tags", "the tests to run, as Odoo's --test-tags: `tags` such as /sale,-slow (implies --tests; left out: the app's own tags)")
+	b.hold.define(fs, "hold the update until its tests pass: where they run first on a copy, a failure stops it "+
+		"before the maintenance page, the app untouched (with tests; never on production)",
+		"do not hold the update for its tests this time, whatever the app's own setting")
 	b.coverage.define(fs, "measure what the tests cover of the app's own code (with tests only; never on production)",
 		"measure no coverage this time")
 	b.clean.define(fs, "drop the app's database and install it again, this run only: development and staging; asks you to type the app's name",
 		"keep the database this time, also where the app's own setting empties it")
-	b.pull.define(fs, "pull the newest base image (Python, libraries, start script) even when the server has it",
-		"use the base image the server has, pulled only when it has none")
 	fs.StringVar(&b.confirm, "confirm", "", "the app's `name`, typed ahead for --clean-database (from a script)")
 	return b
 }
 
 func (b *buildFlags) toggles() []*toggle {
-	return []*toggle{&b.tests, &b.coverage, &b.clean, &b.pull}
+	return []*toggle{&b.tests, &b.hold, &b.coverage, &b.clean}
 }
 
-// words are the build flags given, as typed: --tests, --test-tags, --coverage,
-// --clean-database, --pull-base-image (or their --no-), in that order.
+// words are the build flags given, as typed: --tests, --test-tags, --hold,
+// --coverage, --clean-database (or their --no-), in that order.
 func (b *buildFlags) words() []string {
 	var given []string
 	for _, t := range b.toggles() {
@@ -116,7 +120,7 @@ func (b *buildFlags) check(quick bool) error {
 	}
 	if given := b.words(); quick && len(given) > 0 {
 		return usagef("--quick takes no build options: a quick update runs no tests, coverage or clean database "+
-			"and pulls no base image (leave out %s, or --quick)", given[0])
+			"(leave out %s, or --quick)", given[0])
 	}
 	if b.tags.set && strings.TrimSpace(b.tags.value) == "" {
 		return usagef("--test-tags is empty, which the platform reads as not given: name the tests to run " +
@@ -128,6 +132,9 @@ func (b *buildFlags) check(quick bool) error {
 	if b.tags.set && b.tests.off {
 		return usagef("--test-tags names the tests to run: it cannot go with --no-tests")
 	}
+	if b.hold.on && b.tests.off {
+		return usagef("the hold waits for the tests to pass: --hold cannot go with --no-tests")
+	}
 	if b.coverage.on && b.tests.off {
 		return usagef("coverage runs only with tests: --coverage cannot go with --no-tests")
 	}
@@ -138,10 +145,12 @@ func (b *buildFlags) check(quick bool) error {
 }
 
 // checkFor refuses what production never runs, as the platform would, before
-// the app's name is asked for nothing.
+// the app's name is asked for nothing. A hold there would hold nothing: the
+// platform takes it and runs no tests, so cw says so instead.
 func (b *buildFlags) checkFor(s subject) error {
-	if s.production && (b.tests.on || b.tags.set || b.coverage.on || b.clean.on) {
-		return usagef("never on production: tests, coverage and a clean database run in development and staging")
+	if s.production && (b.tests.on || b.tags.set || b.hold.on || b.coverage.on || b.clean.on) {
+		return usagef("never on production: tests, the hold until they pass, coverage and a clean database " +
+			"run in development and staging")
 	}
 	return nil
 }
@@ -161,7 +170,7 @@ func (b *buildFlags) add(body map[string]any) map[string]any {
 }
 
 // asked is what the run asks of its build, in the question — as the
-// platform's MCP asks it.
+// platform's MCP asks it: no hold words once the tests are off.
 func (b *buildFlags) asked() string {
 	var parts []string
 	switch {
@@ -176,10 +185,11 @@ func (b *buildFlags) asked() string {
 		parts = append(parts, "measuring their coverage")
 	}
 	switch {
-	case b.pull.on:
-		parts = append(parts, "pulling the newest base image")
-	case b.pull.off:
-		parts = append(parts, "without a newer base image")
+	case b.tests.off:
+	case b.hold.on:
+		parts = append(parts, "holding the update until the tests pass")
+	case b.hold.off:
+		parts = append(parts, "going on with the update whatever the tests say")
 	}
 	if len(parts) == 0 {
 		return ""
@@ -208,13 +218,40 @@ func (a *App) typeName(given, action string, s subject) (string, error) {
 	return s.name, nil
 }
 
+// buildKeys are the platform's parameters each build flag sends, --no- alike.
+var buildKeys = map[string]string{
+	"tests": "tests", "test-tags": "test_tags", "hold": "hold_update", "coverage": "coverage",
+	"clean-database": "clean_database",
+}
+
 // buildOptionsRefused is a platform from before build options refusing them:
-// unknown_parameter, and nothing was changed. given are the flags that sent them.
+// unknown_parameter, and nothing was changed. given are the flags that sent
+// them; it names those whose parameters it refused (only --hold on one from
+// before the hold), else all of them.
 func buildOptionsRefused(c *platform.Client, given []string, err error) error {
 	var refused *platform.APIError
 	if len(given) == 0 || !errors.As(err, &refused) || refused.Code != "unknown_parameter" {
 		return err
 	}
-	return fmt.Errorf("%s does not take build options yet (%s): it needs a newer platform version — nothing was changed",
-		c.Base, strings.Join(given, ", "))
+	unknown := map[string]bool{}
+	if _, names, ok := strings.Cut(refused.Message, ":"); ok {
+		for _, name := range strings.Split(names, ",") {
+			unknown[strings.TrimSpace(name)] = true
+		}
+	}
+	var named []string
+	for _, word := range given {
+		if unknown[buildKeys[strings.TrimPrefix(strings.TrimPrefix(word, "--"), "no-")]] {
+			named = append(named, word)
+		}
+	}
+	if len(named) == 0 {
+		named = given
+	}
+	options := "build option"
+	if len(named) > 1 {
+		options += "s"
+	}
+	return fmt.Errorf("%s does not take the %s %s yet: it needs a newer platform version — nothing was changed",
+		c.Base, options, strings.Join(named, ", "))
 }

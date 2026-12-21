@@ -11,7 +11,8 @@ import (
 // cw apps update, cw apps update-modules. Like cw backup and cw restart they ask
 // first, send one keyed request and, with --wait, follow what they started —
 // the backup first when one goes ahead of the change. An update's build
-// options (tests, coverage, a clean database, the base image) are build.go's.
+// options (tests, their hold, coverage, a clean database) are build.go's; the
+// base image moves with cw apps update-base-image (baseimage.go).
 
 // moduleName is what Odoo names a module; anything else is refused before it
 // reaches the platform, which refuses it too.
@@ -181,10 +182,13 @@ func (a *App) updateApp(args []string) error {
 		"Updates the app to its branches' latest code — what the dashboard's Update does: pulled,\n"+
 			"rebuilt and recreated, then its modules updated. --quick pulls and restarts on the same image.\n"+
 			"A production app is backed up first unless --no-backup. Refused while something runs on it.\n\n"+
-			"The run's tests, coverage, clean database and base image are the app's own settings unless\n"+
-			"--tests, --coverage, --clean-database or --pull-base-image (or their --no-) say otherwise, for\n"+
-			"this run only. Production runs no tests, coverage or clean database. --clean-database asks you\n"+
-			"to type the app's name, even with --yes; from a script, --confirm <app name>.")
+			"The run's tests, their hold, coverage and clean database are the app's own settings unless\n"+
+			"--tests, --hold, --coverage or --clean-database (or their --no-) say otherwise, for this run\n"+
+			"only. In development and staging, on an app already deployed, the tests run first on a copy of\n"+
+			"its database; --hold holds the update until they pass: a failure stops it before the maintenance\n"+
+			"page, the app untouched. Production runs no tests, coverage or clean database. --clean-database\n"+
+			"asks you to type the app's name, even with --yes; from a script, --confirm <app name>.\n\n"+
+			"An update builds on the base image the app records: cw apps update-base-image moves it.")
 	positional, err := parseArgs(fs, args)
 	if err != nil {
 		return err

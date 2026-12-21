@@ -19,7 +19,7 @@ import (
 
 // The commands that change something: cw backup, cw restart, cw runs retry,
 // cw maintenance, cw apps update, cw apps update-modules (updates.go),
-// cw backups import (imports.go).
+// cw apps update-base-image (baseimage.go), cw backups import (imports.go).
 // Each asks first (or takes --yes), sends one request with one Idempotency-Key
 // — reused on cw's own retries, so the platform acts once whatever happens on
 // the way — and with --wait follows the run it started.
@@ -192,8 +192,11 @@ func writeError(c *platform.Client, command string, err error) error {
 		"access_denied":          "your access level does not allow this change in this environment",
 		"upgrade_standby":        "a version upgrade holds the app — finish or cancel it in the dashboard first",
 	}[refused.Code]
-	if refused.Code == "not_retryable" {
+	switch refused.Code {
+	case "not_retryable":
 		hint = retryReasons[refused.Reason]
+	case "base_image_held":
+		hint = baseImageHeld[refused.Reason]
 	}
 	if hint == "" {
 		return err

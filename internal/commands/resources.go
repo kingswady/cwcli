@@ -140,6 +140,11 @@ var resources = []*resource{
 			{key: "backup_health", title: "Backup health"},
 			{key: "last_backup_at", title: "Last backup", format: output.LocalTime},
 			{key: "upgrade", title: "Upgrade", derive: upgradeText, hideEmpty: true},
+			// The base image (baseimage.go): left out by a platform that sends none.
+			{key: "base_image", title: "Base image", derive: baseImageTag, hideEmpty: true},
+			{key: "base_image_build", title: "Base image build", derive: baseImageBuild, hideEmpty: true},
+			{key: "base_image_newest", title: "Newest build", derive: baseImageNewest, hideEmpty: true},
+			{key: "base_image_move", title: "Update base image", derive: baseImageMove, hideEmpty: true},
 		},
 		extra: printAppExtras,
 	},

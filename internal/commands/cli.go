@@ -287,6 +287,9 @@ func (a *App) dispatch(name string, rest []string) int {
 	if name == "apps" && len(rest) > 0 && rest[0] == "update-modules" {
 		return a.exit(a.updateModules(rest[1:]))
 	}
+	if name == "apps" && len(rest) > 0 && rest[0] == "update-base-image" {
+		return a.exit(a.updateBaseImage(rest[1:]))
+	}
 	if name == "apps" && len(rest) > 0 && rest[0] == "ssh" {
 		return a.exit(a.appSSH(rest[1:]))
 	}
@@ -367,10 +370,11 @@ Change (asks first; --yes from a script; the token needs the function ticked)
   runs retry      Run a failed run again     cw runs retry <id> [--now] [--wait]
   apps update     Update an app              cw apps update <app> [--quick] [--modules …] [--wait]
                   …or some of its modules    cw apps update-modules <app> sale stock [--wait]
+                  …or its base image         cw apps update-base-image <app> [--wait]: the build cw apps show offers
   maintenance     Maintenance page on / off  cw maintenance <app> on|off [--wait]
   backups import  Restore a backup file      cw backups import <file> --app <app> [--wait]
   (an update backs a production app up first: --no-backup skips it, --backup asks for it elsewhere)
-  (an update's --tests, --coverage, --clean-database, --pull-base-image: that run only, not the app's settings)
+  (an update's --tests, --hold, --coverage, --clean-database: that run only, not the app's settings)
 
 Sign in
   servers ssh     A server's shell, as you   cw servers ssh <server> [-u root] [-- command]: odoo; root on request

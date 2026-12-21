@@ -123,7 +123,7 @@ func (a *App) candidates(words []string) []string {
 	case command == "runs" && len(positional) == 0:
 		return withPrefix([]string{"retry", "show"}, current)
 	case command == "apps" && len(positional) == 0:
-		return withPrefix([]string{"show", "ssh", "update", "update-modules"}, current)
+		return withPrefix([]string{"show", "ssh", "update", "update-base-image", "update-modules"}, current)
 	case command == "servers" && len(positional) == 0:
 		return withPrefix([]string{"show", "ssh"}, current)
 	case command == "backups" && len(positional) == 0:

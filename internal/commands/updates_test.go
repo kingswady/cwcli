@@ -320,7 +320,8 @@ func TestUpdateCommandsComplete(t *testing.T) {
 	h := newHarness(t, nil)
 	for words, want := range map[string][]string{
 		"maintenance shop |":             {"on", "off"},
-		"apps |":                         {"show", "ssh", "update", "update-modules"},
+		"apps |":                         {"show", "ssh", "update", "update-base-image", "update-modules"},
+		"apps update-|":                  {"update-base-image", "update-modules"},
 		"apps update shop --qu|":         {"--quick"},
 		"update --che|":                  {"--check"},
 		"apps update shop --modules |":   {"changed", "configured", "none"},

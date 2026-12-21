@@ -99,7 +99,7 @@ cw apps                          # the token's apps (deleted and disabled ones o
 cw apps --search shop            # name contains "shop", any case
 cw apps --env production --version 19.0 --edition enterprise
 cw apps --server prod-1 --project acme --show-url
-cw apps show shop                # by name or id: every URL, every repository at its commit
+cw apps show shop                # by name or id: every URL, every repository at its commit, its base image
 cw urls --ssl expiring_soon      # apps' URLs: certificate and the outside-in check
 cw servers
 cw installers --server prod-1
@@ -113,7 +113,11 @@ cw runs show run_4n8x2k7q9mzt    # steps, and why a failed step failed
 `cw apps show` lists each URL with its certificate (TLS, when it expires) and the platform's last check from
 outside (CHECK: passed, or failed with its reason), and each repository with its branch, the commit the server
 runs (DEPLOYED), the branch's newest one (HEAD) and whether they are the same. An app being upgraded to a new
-Odoo version says so, and which app the upgrade made.
+Odoo version says so, and which app the upgrade made. Its base image (Python, its libraries, the start script)
+shows the tag, the build the app runs (or "not recorded yet": its next Deploy or Update records it), the
+tag's newest build and when the platform first saw it, and whether `cw apps update-base-image` may move it now:
+the build it would move to, or why not (it waits for a development or staging app of the project to run the
+newer build first, it already runs the newest…).
 
 A backup stays running after its steps until its server reports it done; `cw backups check` asks the server now,
 as the dashboard's Check status does (one check a backup every 20 seconds). A script can loop on its exit code.
@@ -204,8 +208,10 @@ cw runs retry run_4n8x2k7q9mzt   # run a failed run again, from the step that fa
 cw apps update shop              # latest code: pulled, rebuilt, the modules the pull changed updated
 cw apps update shop --quick      # pull and restart on the same image (--modules none: no module update)
 cw apps update shop --tests --test-tags /sale  # …running those Odoo tests, for this update only
+cw apps update shop --tests --hold             # …held until its tests pass: a failing test leaves the app as it was
 cw apps update shop --clean-database           # …on an empty database: you type the app's name
 cw apps update-modules shop sale stock  # odoo -u of those modules, the code as it is
+cw apps update-base-image shop   # the newer base image build cw apps show offers; code and modules stay
 cw maintenance shop on           # the maintenance page for its users, until: cw maintenance shop off
 cw backups import ./acme.zip --app shop  # restore a backup file from this computer into the app
 cw restart shop --wait           # …and follow the run until it ends
@@ -228,17 +234,31 @@ From a script — no terminal to ask in — pass `--yes`, or cw refuses (exit 2)
   skips it, `--backup` asks for it elsewhere (`--backup-format dump`: the database only). With `--wait`, cw
   follows the backup, then the change; a failed backup leaves the app unchanged. `cw update` is cw's own
   update only: `cw update shop` says to use `cw apps update shop`.
-- **An update's build options** are the app's own settings (Run Odoo Tests, Coverage, Clean Database, Force
-  Pull in its Automation settings) unless a flag says otherwise, for that update only — the app keeps its
-  settings, as with the dashboard's Build dialog: `--tests` / `--no-tests`, `--test-tags /sale,-slow` (Odoo's
-  `--test-tags`; it implies `--tests`), `--coverage` / `--no-coverage`, `--clean-database` /
-  `--no-clean-database`, `--pull-base-image` / `--no-pull-base-image` (the newest base image: Python,
-  libraries, start script). Production never runs tests, coverage or a clean database, and coverage runs only
-  with tests: the platform refuses those, and cw does before asking where it can tell (a production app,
-  `--coverage --no-tests`). `--quick` takes none of them. `--clean-database` drops the app's database and
-  installs it again, in development or staging: cw asks you to type the app's name, even with `--yes`; from a
-  script, `--confirm <app name>` types it ahead. A platform from before build options says it does not take
-  them yet, and nothing is changed.
+- **An update's build options** are the app's own settings (Run Odoo Tests, Hold the Update Until Tests Pass,
+  Coverage, Clean Database in its Automation settings) unless a flag says otherwise, for that update only —
+  the app keeps its settings, as with the dashboard's Build dialog: `--tests` / `--no-tests`,
+  `--test-tags /sale,-slow` (Odoo's `--test-tags`; it implies `--tests`), `--hold` / `--no-hold`,
+  `--coverage` / `--no-coverage`, `--clean-database` / `--no-clean-database`. The tests of an app already
+  deployed in development or staging run first on a copy of its database; `--hold` makes a failure there stop
+  the update before the maintenance page, the app untouched. Production never runs tests, coverage or a clean
+  database, and the hold and coverage run only with tests: the platform refuses those, and cw does before
+  asking where it can tell (a production app, `--hold --no-tests`, `--coverage --no-tests`). A hold on
+  production would hold nothing (the platform takes it and runs no tests), so cw refuses `--hold` there too.
+  `--quick` takes none of them. `--clean-database` drops the app's database and installs it again, in
+  development or staging: cw asks you to type the app's name, even with `--yes`; from a script,
+  `--confirm <app name>` types it ahead. A platform from before build options, or from before the hold, says
+  which of them it does not take yet, and nothing is changed.
+- **`cw apps update-base-image <app>`** moves the app to a newer build of its base image (Python, its
+  libraries, the start script) — the dashboard's Update Base Image; its code and modules stay as they are, and
+  it is rebuilt and restarted behind the maintenance page. An update builds on the base image the app records,
+  so this is the only way it moves (cw 0.21.0 dropped `--pull-base-image`). Development takes the tag's newest
+  build, staging the one a development app of the project runs, production a staging app's. cw reads the app
+  first and asks with both builds: `Update the base image of shop: base-19.0 sha256:3f2a9c81d0e4 →
+  sha256:b71e04c9a5f2 (Shop / staging)? [y/N]`; when there is no build to move to, it says why and changes
+  nothing (exit 1). It sends the build it showed, so a build that changed since (an earlier environment moved
+  again, a newer build came out) is refused, not moved to; `--build sha256:…` pins the one a script saw. With
+  the app's tests on, in development and staging they run first on a copy, and with Hold the Update Until
+  Tests Pass a failure holds the move. Refused while something runs on the app; `--wait` follows the run.
 - **`cw backups import <file> --app <app>`** replaces the app's database with a backup file from this
   computer: an Odoo backup `.zip` (from Odoo's database manager or Odoo.sh, with or without the filestore), a
   `pg_dump` custom dump (`.dump`) or plain SQL (`.sql`, `.sql.gz`); the platform reads which from the content.
@@ -323,8 +343,9 @@ elicitation), e.g. Claude Code, and only when the token holds them. Each one ask
 declining does nothing. The answer comes from that form, never from the agent. A client speaking MCP
 2026-07-28 does the round trip itself; for an older (2025) client `cw mcp` puts the platform's question to it
 as an `elicitation/create` request and hands the answer back. `apps_update` takes the same build options as
-`cw apps update` (`tests`, `test_tags`, `coverage`, `clean_database`, `pull_base_image`); a clean database
-asks you to type the app's name in that form — the agent cannot send it.
+`cw apps update` (`tests`, `test_tags`, `hold_update`, `coverage`, `clean_database`); a clean database asks
+you to type the app's name in that form — the agent cannot send it. `apps_update_base_image` is
+`cw apps update-base-image`.
 
 ## In CI
 

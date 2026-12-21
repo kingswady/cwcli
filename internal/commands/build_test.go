@@ -13,23 +13,34 @@ func TestUpdateSendsThisRunsBuildOptionsOnlyWhenAFlagSaysSo(t *testing.T) {
 		ask   string
 		body  map[string]any
 	}{
-		{[]string{"apps", "update", "shop", "--tests", "--test-tags", "/sale,-slow", "--coverage", "--no-pull-base-image"}, "y\n",
+		{[]string{"apps", "update", "shop", "--tests", "--test-tags", "/sale,-slow", "--coverage", "--hold"}, "y\n",
 			"Update shop: pull the latest code, rebuild and update the modules the pull changed, running its tests (/sale,-slow), " +
-				"measuring their coverage, without a newer base image (Shop / staging)? [y/N]",
+				"measuring their coverage, holding the update until the tests pass (Shop / staging)? [y/N]",
 			map[string]any{"quick": false, "modules": "changed", "tests": true, "test_tags": "/sale,-slow", "coverage": true,
-				"pull_base_image": false}},
+				"hold_update": true}},
 		{[]string{"apps", "update", "shop", "--test-tags", "/sale"}, "y\n",
 			"Update shop: pull the latest code, rebuild and update the modules the pull changed, running its tests (/sale) (Shop / staging)?",
 			map[string]any{"quick": false, "modules": "changed", "tests": true, "test_tags": "/sale"}},
-		{[]string{"apps", "update", "shop", "--no-tests", "--no-coverage", "--pull-base-image", "--no-clean-database"}, "y\n",
-			"Update shop: pull the latest code, rebuild and update the modules the pull changed, without its tests, pulling the " +
-				"newest base image (Shop / staging)? [y/N]",
-			map[string]any{"quick": false, "modules": "changed", "tests": false, "coverage": false, "pull_base_image": true,
+		// --hold alone: the app's own tests decide whether there is anything to hold, which the platform knows.
+		{[]string{"apps", "update", "shop", "--hold"}, "y\n",
+			"Update shop: pull the latest code, rebuild and update the modules the pull changed, holding the update until " +
+				"the tests pass (Shop / staging)? [y/N]",
+			map[string]any{"quick": false, "modules": "changed", "hold_update": true}},
+		{[]string{"apps", "update", "shop", "--tests", "--no-hold"}, "y\n",
+			"Update shop: pull the latest code, rebuild and update the modules the pull changed, running its tests, going on " +
+				"with the update whatever the tests say (Shop / staging)? [y/N]",
+			map[string]any{"quick": false, "modules": "changed", "tests": true, "hold_update": false}},
+		// The tests off, there is nothing to hold: no hold words, as the platform's MCP asks it.
+		{[]string{"apps", "update", "shop", "--no-tests", "--no-coverage", "--no-hold", "--no-clean-database"}, "y\n",
+			"Update shop: pull the latest code, rebuild and update the modules the pull changed, without its tests " +
+				"(Shop / staging)? [y/N]",
+			map[string]any{"quick": false, "modules": "changed", "tests": false, "coverage": false, "hold_update": false,
 				"clean_database": false}},
-		{[]string{"apps", "update", "erp", "--pull-base-image", "--no-tests"}, "erp\n",
-			"Update erp: pull the latest code, rebuild and update the modules the pull changed, without its tests, pulling the " +
-				"newest base image, after a backup (ERP / production) — a production app.",
-			map[string]any{"quick": false, "modules": "changed", "tests": false, "pull_base_image": true}},
+		// Off is no test and no hold: production takes it.
+		{[]string{"apps", "update", "erp", "--no-hold", "--no-tests"}, "erp\n",
+			"Update erp: pull the latest code, rebuild and update the modules the pull changed, without its tests, after a " +
+				"backup (ERP / production) — a production app.",
+			map[string]any{"quick": false, "modules": "changed", "tests": false, "hold_update": false}},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.args, " "), func(t *testing.T) {
@@ -128,10 +139,12 @@ func TestBuildFlagMistakesAreRefusedBeforeAnything(t *testing.T) {
 	}{
 		{[]string{"shop", "--tests", "--no-tests"}, "--tests and --no-tests cannot both be given"},
 		{[]string{"shop", "--clean-database", "--no-clean-database", "--confirm", "shop"}, "cannot both be given"},
-		{[]string{"shop", "--quick", "--tests"}, "a quick update runs no tests, coverage or clean database and pulls no base image"},
-		{[]string{"shop", "--quick", "--no-pull-base-image"}, "--quick takes no build options"},
-		{[]string{"shop", "--quick", "--no-pull-base-image"}, "(leave out --no-pull-base-image, or --quick)"},
+		{[]string{"shop", "--hold", "--no-hold"}, "--hold and --no-hold cannot both be given"},
+		{[]string{"shop", "--quick", "--tests"}, "a quick update runs no tests, coverage or clean database"},
+		{[]string{"shop", "--quick", "--hold"}, "--quick takes no build options"},
+		{[]string{"shop", "--quick", "--no-hold"}, "(leave out --no-hold, or --quick)"},
 		{[]string{"shop", "--coverage", "--no-tests"}, "coverage runs only with tests"},
+		{[]string{"shop", "--hold", "--no-tests"}, "--hold cannot go with --no-tests"},
 		{[]string{"shop", "--test-tags", "/sale", "--no-tests"}, "--test-tags names the tests to run"},
 		{[]string{"shop", "--test-tags", "/sale;rm -rf"}, `not "/sale;rm -rf"`},
 		// The platform reads an empty value as not given: the app's own tags, never every test.
@@ -142,6 +155,8 @@ func TestBuildFlagMistakesAreRefusedBeforeAnything(t *testing.T) {
 		{[]string{"erp", "--test-tags", "/sale"}, "never on production"},
 		{[]string{"erp", "--coverage"}, "never on production"},
 		{[]string{"erp", "--clean-database", "--confirm", "erp"}, "never on production"},
+		// A hold on production would hold nothing: it runs no tests.
+		{[]string{"erp", "--hold"}, "never on production: tests, the hold until they pass"},
 	} {
 		h := harnessFor(false, "")
 		args := append(append([]string{"apps", "update"}, c.args...), "--yes")
@@ -157,6 +172,44 @@ func TestBuildFlagMistakesAreRefusedBeforeAnything(t *testing.T) {
 	}
 }
 
+// Nothing sends pull_base_image any more: a platform refuses it, and the base
+// image moves with cw apps update-base-image.
+func TestAnUpdateNeverSendsTheBaseImage(t *testing.T) {
+	api, harnessFor := updatesAPI(t, "/apps/7/update", started, nil)
+	for _, args := range [][]string{
+		{"apps", "update", "shop", "--yes"},
+		{"apps", "update", "shop", "--tests", "--hold", "--coverage", "--yes"},
+		{"apps", "update", "shop", "--quick", "--yes"},
+	} {
+		if code := harnessFor(false, "").run(args...); code != 0 {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+	for _, sent := range api.posts {
+		if _, ok := sent.body["pull_base_image"]; ok {
+			t.Errorf("sent pull_base_image: %v", sent.body)
+		}
+	}
+	// cw 0.20.0's flags are gone: unknown, like any flag cw does not have.
+	posted := len(api.posts)
+	for _, flag := range []string{"--pull-base-image", "--no-pull-base-image"} {
+		h := harnessFor(false, "")
+		if code := h.run("apps", "update", "shop", flag, "--yes"); code == 0 ||
+			!strings.Contains(h.stderr.String(), "flag provided but not defined: "+flag[1:]) {
+			t.Errorf("%s: exit %d: %s", flag, code, h.stderr)
+		}
+	}
+	if len(api.posts) != posted {
+		t.Errorf("an unknown flag sent something: %+v", api.posts[posted:])
+	}
+	h := newHarness(t, nil)
+	h.run("apps", "update", "-h")
+	if help := h.stderr.String(); strings.Contains(help, "pull-base-image") || !strings.Contains(help, "--hold") ||
+		!strings.Contains(help, "cw apps update-base-image moves it") {
+		t.Errorf("help:\n%s", help)
+	}
+}
+
 func TestAPlatformWithoutBuildOptionsSaysSo(t *testing.T) {
 	older := refuse(400, "unknown_parameter", "Unknown parameter(s): coverage, tests", "")
 	api, harnessFor := updatesAPI(t, "/apps/7/update", older, nil)
@@ -164,11 +217,22 @@ func TestAPlatformWithoutBuildOptionsSaysSo(t *testing.T) {
 	if code := h.run("apps", "update", "shop", "--tests", "--coverage", "--yes"); code != 1 {
 		t.Errorf("exit %d: %s", code, h.stderr)
 	}
-	if want := "does not take build options yet (--tests, --coverage)"; !strings.Contains(h.stderr.String(), want) {
+	if want := "does not take the build options --tests, --coverage yet"; !strings.Contains(h.stderr.String(), want) {
 		t.Errorf("stderr %q, want %q", h.stderr, want)
 	}
 	if len(api.posts) != 1 {
 		t.Errorf("posts %+v", api.posts)
+	}
+	// One from before the hold takes the tests: it is the hold it refuses.
+	beforeHold := refuse(400, "unknown_parameter", "Unknown parameter(s): hold_update", "")
+	_, harnessForHold := updatesAPI(t, "/apps/7/update", beforeHold, nil)
+	h = harnessForHold(false, "")
+	if code := h.run("apps", "update", "shop", "--tests", "--no-hold", "--yes"); code != 1 {
+		t.Errorf("exit %d: %s", code, h.stderr)
+	}
+	if want := "does not take the build option --no-hold yet: it needs a newer platform version"; !strings.Contains(h.stderr.String(), want) ||
+		strings.Contains(h.stderr.String(), "--tests") {
+		t.Errorf("stderr %q, want %q", h.stderr, want)
 	}
 	// Without them, the platform's own words: it is not about build options.
 	h = harnessFor(false, "")
@@ -186,7 +250,9 @@ func TestBuildFlagsCompleteAndAreInTheReference(t *testing.T) {
 		"apps update shop --clean|":      {"--clean-database"},
 		"apps update shop --no-t|":       {"--no-tests"},
 		"apps update shop --test-t|":     {"--test-tags"},
-		"apps update shop --pull|":       {"--pull-base-image"},
+		"apps update shop --ho|":         {"--hold"},
+		"apps update shop --no-h|":       {"--no-hold"},
+		"apps update shop --pull|":       nil, // gone: cw apps update-base-image moves the base image
 		"apps update shop --conf|":       {"--confirm"},
 		"apps update-modules shop --te|": nil, // a module update runs none of them
 	} {
@@ -204,10 +270,15 @@ func TestBuildFlagsCompleteAndAreInTheReference(t *testing.T) {
 			flags[f.Name] = f
 		}
 	}
-	for _, name := range []string{"tests", "no-tests", "test-tags", "coverage", "no-coverage", "clean-database",
-		"no-clean-database", "confirm", "pull-base-image", "no-pull-base-image"} {
+	for _, name := range []string{"tests", "no-tests", "test-tags", "hold", "no-hold", "coverage", "no-coverage",
+		"clean-database", "no-clean-database", "confirm"} {
 		if flags[name].Usage == "" {
 			t.Errorf("--%s: not in the reference (%v)", name, flags[name])
+		}
+	}
+	for _, gone := range []string{"pull-base-image", "no-pull-base-image"} {
+		if _, listed := flags[gone]; listed {
+			t.Errorf("--%s is still in the reference", gone)
 		}
 	}
 	if flags["test-tags"].Value != "tags" || flags["confirm"].Value != "name" {
