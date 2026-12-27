@@ -16,13 +16,13 @@ cmd/cw                    entry point: builds commands.App with the version, run
 
 | Package      | Owns                                                                                     | May import                          |
 | ------------ | ---------------------------------------------------------------------------------------- | ----------------------------------- |
-| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
+| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `ssh` + `linked` + `question_*` + `appshell`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
 | `mcpbridge`  | `Bridge`: forwards an AI client's messages with the MCP headers the platform checks; runs a change's confirmation for a 2025 client (`confirm.go`) | — |
 | `selfupdate` | `LatestTag`, `Fetch`, `ReplaceExecutable`, `Newer`                                         | `platform`                          |
 | `upload`     | `Target.Status`/`Put`/`Cancel` (no token: the URL's signature is the credential), `Refused`, `NetworkError`, `CheckURL` (https only off this machine), `NewHTTPClient` (no total timeout; a stalled write fails) | `platform` |
 | `config`     | `Config`, `Resolve` (flag → `CW_URL` → saved → default), `SecretStore`                     | `platform`                          |
 | `output`     | `Clean`, `Text`, `LogLine`, `Table`, `WriteTable`, `Colorize`, `Style`, `Ago`, `LocalTime` | —                                   |
-| `platform`   | `Client.Get`/`GetContext`, `APIError`, `NormalizeURL` (never plain http off this machine), no redirects | —                     |
+| `platform`   | `Client.Get`/`GetContext`, `APIError`, `NoAnswer` (silent, or a refusal), `NormalizeURL` (never plain http off this machine), no redirects | —                     |
 
 ## Where things go
 
@@ -85,6 +85,13 @@ cmd/cw                    entry point: builds commands.App with the version, run
   way, puts each form to the client as an `elicitation/create` request (answers routed by id while the read
   loop keeps serving), retries with the answer, and drops any `inputResponses` / `requestState` a request
   brought itself: only the form confirms. At most `maxRounds` questions, each waiting `confirmWait`.
+- **A sign-in** — `commands/ssh.go`: `certificate` (kept, or asked for through `postWriteWithin`) for `cw servers
+  ssh` and `cw apps ssh` (`appshell.go`). `commands/linked.go` is `cw servers ssh` without the platform:
+  `platform.NoAnswer` alone decides that it is silent (a refusal in the API's JSON never is), known after
+  `signInPatience`; then a kept certificate or the linked key signs in, the host key always checked
+  (`linkedArgs`). `ssh/linked-servers.json` holds the platform's last `linked_servers` per platform and key,
+  `ssh/link-answers.json` what was asked. The question waits in `question_unix.go`, with poll and in the
+  terminal's own mode: nothing typed for ssh is read, and nothing is asked where that cannot be done.
 - **A name lookup** — `resolveID` in `commands/resources.go`, the one place a name becomes an id. It asks the
   list with the lookup's `scope` (namespace, `--all`, the filters given) and, where the resource has a
   `nameSearch` parameter (apps: `search`), only for the names containing it; it keeps the exact matches, any

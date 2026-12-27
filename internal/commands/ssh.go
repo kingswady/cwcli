@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,10 @@ import (
 
 // certificateMargin is how long a kept certificate must still be valid to be used again.
 const certificateMargin = time.Minute
+
+// signInPatience is how long cw servers ssh waits for a silent platform before
+// it signs in without it; tests shorten it.
+var signInPatience = 15 * time.Second
 
 // sshFailed is ssh's own exit status: it could not sign in, or the connection broke.
 const sshFailed = 255
@@ -70,6 +76,10 @@ type sshCertificate struct {
 	Server recordRef `json:"server,omitempty"`
 	// PublicKey is the key it was signed for, so another --key asks again.
 	PublicKey string `json:"public_key,omitempty"`
+	// Link and LinkedServers are about the key, not the certificate (linked.go):
+	// not kept with it. nil from a platform before linked keys.
+	Link          *linkOffer      `json:"link,omitempty"`
+	LinkedServers *[]linkedServer `json:"linked_servers,omitempty"`
 	// reused: it came from cw's folder, not from the platform just now.
 	reused bool
 }
@@ -107,6 +117,8 @@ type certificateRequest struct {
 	// fresh asks the platform whatever cw keeps: a root sign-in with a reason,
 	// which only a new certificate carries to the server's owners.
 	fresh bool
+	// patience is how long cw waits for a silent platform; 0 as for any change.
+	patience time.Duration
 	// signed refuses an answer that is not what was asked (an older platform
 	// signs something else) and says what it opens: "for odoo on web-1".
 	signed func(sshCertificate) (string, error)
@@ -132,6 +144,10 @@ func (a *App) ssh(args []string) error {
 			"ticked; the server's sign-in log names you.\n"+
 			"A key without its .pub has its public key read by ssh-keygen -y (an encrypted key asks for its\n"+
 			"passphrase).\n\n"+
+			"When the platform does not answer, cw signs in with the certificate it kept while that is valid,\n"+
+			"else with the key itself where it is linked to the server (My Settings → SSH Keys). cw learns which\n"+
+			"servers those are each time it asks for a certificate, and offers once to link a server that is not.\n"+
+			"When the platform refuses, cw stops.\n\n"+
 			"The key is --key, else the path in "+keyVariable+"_<server id> (the id cw servers lists, as in\n"+
 			keyVariable+"_srv_7k2m9xq4pzta, or in capitals), else the path in "+keyVariable+".\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -158,7 +174,14 @@ func (a *App) ssh(args []string) error {
 	if err != nil {
 		return err
 	}
-	id, err := a.resolveID(c, resourceNamed("servers"), positional[0], scope{namespace: *namespace}, output.Table{})
+	quick := *c.HTTP
+	quick.Timeout = signInPatience
+	c.HTTP = &quick
+	dir, err := a.sshDir()
+	if err != nil {
+		return err
+	}
+	id, silence, err := a.serverID(c, dir, positional[0], *namespace)
 	if err != nil {
 		return err
 	}
@@ -167,15 +190,36 @@ func (a *App) ssh(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := a.sshDir()
-	if err != nil {
-		return err
+	login := sshLogin{key: key, public: public, dir: dir, command: command}
+	if silence != nil {
+		return a.signInUnanswered(c, server, login, silence)
 	}
 	certificate, err := a.serverCertificate(c, server, public, dir)
+	if _, silent := platform.NoAnswer(err); silent {
+		return a.signInUnanswered(c, server, login, err)
+	}
 	if err != nil {
 		return err
 	}
-	return a.signIn(sshArgs(key, dir, server.kept(), certificate, command), dir, server.kept(), certificate)
+	a.keepLinked(c, login, certificate.LinkedServers)
+	a.offerLink(c, server, login, certificate.Link)
+	return a.signInCertified(server, login, certificate)
+}
+
+// sshLogin is what cw servers ssh signs in with: the private key, its public
+// line, cw's folder for what it keeps, and the command ssh is given.
+type sshLogin struct {
+	key, public, dir string
+	command          []string
+}
+
+// signInCertified signs in with certificate, kept for server.
+func (a *App) signInCertified(server sshServer, login sshLogin, certificate sshCertificate) error {
+	if err := checkTarget(certificate.User, certificate.Host, certificate.Port); err != nil {
+		return err
+	}
+	kept := server.kept()
+	return a.signIn(sshArgs(login.key, login.dir, kept, certificate, login.command), login.dir, kept, certificate)
 }
 
 // splitCommand parts cw's own arguments from the command after "--", which is ssh's.
@@ -274,12 +318,13 @@ func (a *App) sshDir() (string, error) {
 // serverCertificate is cw servers ssh's certificate for the server and account.
 func (a *App) serverCertificate(c *platform.Client, server sshServer, public, dir string) (sshCertificate, error) {
 	return a.certificate(c, certificateRequest{
-		command: "cw servers ssh",
-		kept:    server.kept(),
-		path:    "/servers/" + server.id + "/ssh-certificate",
-		body:    server.body(),
-		hint:    accessHints[server.account],
-		fresh:   server.reason != "",
+		command:  "cw servers ssh",
+		kept:     server.kept(),
+		path:     "/servers/" + server.id + "/ssh-certificate",
+		body:     server.body(),
+		hint:     accessHints[server.account],
+		fresh:    server.reason != "",
+		patience: signInPatience,
 		signed: func(fresh sshCertificate) (string, error) {
 			// A platform from before accounts takes no user and signs root.
 			if signed := cmp.Or(fresh.Account, rootAccount); signed != server.account {
@@ -294,17 +339,14 @@ func (a *App) serverCertificate(c *platform.Client, server sshServer, public, di
 // certificate is the kept certificate while it holds for this key, else a new
 // one from the platform, kept once it is what was asked.
 func (a *App) certificate(c *platform.Client, req certificateRequest, public, dir string) (sshCertificate, error) {
-	metaPath := keptPath(dir, req.kept, ".json")
-	var kept sshCertificate
-	if raw, err := os.ReadFile(metaPath); err == nil && !req.fresh && json.Unmarshal(raw, &kept) == nil {
-		if sameKey(kept.PublicKey, public) && a.clock().Add(certificateMargin).Before(validUntil(kept.ValidBefore)) {
-			kept.reused = true
+	if !req.fresh {
+		if kept, ok := a.keptCertificate(dir, req.kept, public); ok {
 			return kept, nil
 		}
 	}
 	body := map[string]any{"public_key": public}
 	maps.Copy(body, req.body)
-	raw, _, err := a.postWrite(c, req.path, body)
+	raw, _, err := a.postWriteWithin(c, req.path, body, req.patience)
 	if err != nil {
 		return sshCertificate{}, certificateError(c, req, err)
 	}
@@ -327,11 +369,24 @@ func (a *App) certificate(c *platform.Client, req certificateRequest, public, di
 			return sshCertificate{}, err
 		}
 	}
-	meta, err := json.Marshal(fresh)
+	kept := fresh
+	kept.Link, kept.LinkedServers = nil, nil
+	meta, err := json.Marshal(kept)
 	if err != nil {
 		return sshCertificate{}, err
 	}
-	return fresh, os.WriteFile(metaPath, meta, 0o600)
+	return fresh, os.WriteFile(keptPath(dir, req.kept, ".json"), meta, 0o600)
+}
+
+// keptCertificate is the certificate kept under that name while it holds for this key.
+func (a *App) keptCertificate(dir, name, public string) (kept sshCertificate, ok bool) {
+	raw, err := os.ReadFile(keptPath(dir, name, ".json"))
+	if err != nil || json.Unmarshal(raw, &kept) != nil || !sameKey(kept.PublicKey, public) ||
+		!a.clock().Add(certificateMargin).Before(validUntil(kept.ValidBefore)) {
+		return sshCertificate{}, false
+	}
+	kept.reused = true
+	return kept, true
 }
 
 // certificateError is a refused certificate, said as cw says a refused change,
@@ -375,11 +430,31 @@ func sshArgs(key, dir, kept string, certificate sshCertificate, command []string
 		"-o", "UserKnownHostsFile=" + optionPath(keptPath(dir, kept, "-known_hosts")),
 		"-o", checking,
 	}
-	if port := certificate.Port.String(); port != "" && port != "22" {
+	return append(args, sshTarget(certificate.User, certificate.Host, certificate.Port, command)...)
+}
+
+// sshTarget ends ssh's command line: the port unless it is 22, the login at the host, the command.
+func sshTarget(user, host string, port json.Number, command []string) []string {
+	var args []string
+	if port := port.String(); port != "" && port != "22" {
 		args = append(args, "-p", port)
 	}
-	args = append(args, certificate.User+"@"+certificate.Host)
-	return append(args, command...)
+	return append(append(args, user+"@"+host), command...)
+}
+
+// What ssh takes for a login and a host: nothing it could read as an option.
+var (
+	sshUserName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+	sshHostName = regexp.MustCompile(`^[0-9A-Za-z:][0-9A-Za-z._:-]*$`)
+)
+
+// checkTarget refuses a login, host or port that is none.
+func checkTarget(user, host string, port json.Number) error {
+	number, err := strconv.Atoi(cmp.Or(port.String(), "22"))
+	if err != nil || number < 1 || number > 65535 || !sshUserName.MatchString(user) || !sshHostName.MatchString(host) {
+		return fmt.Errorf("cw does not sign in to %q on port %s", user+"@"+host, port)
+	}
+	return nil
 }
 
 // optionPath quotes a path for an -o value: ssh ends the value at a space, and

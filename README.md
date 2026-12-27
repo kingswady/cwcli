@@ -307,6 +307,26 @@ one. (Before cw 0.18.0 this was `cw ssh`, which signed in as root.)
 The key is `--key`, else the path in `CW_SERVER_SSH_<server id>` (the id `cw servers` lists), else the path in
 `CW_SERVER_SSH`. The token needs `servers.ssh_certificate` ticked.
 
+### When the platform does not answer
+
+A certificate is signed per sign-in, so there is none to be had while the platform is down. For that time you can
+link your key to a server (My Settings → SSH Keys): the server then takes the key itself, for 90 days.
+
+| The platform                                                                   | What `cw servers ssh` does                                                |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| signs a certificate                                                            | signs in with it                                                          |
+| does not answer: no connection, silent for 15 seconds, or a page not its API's | says so and signs in with a certificate it kept, else with the linked key |
+| refuses                                                                        | stops; the linked key is not tried                                        |
+
+Each time cw asks for a certificate, the platform also tells it which servers hold the key, and cw keeps that list.
+So after linking, sign in once more while the platform answers, when the certificate cw keeps has run out. Without
+the platform, a server is found by its id or name in that list, and its host key is checked against the one the
+platform gave. `-u root` needs a key linked for root, and `--reason` reaches nobody.
+
+When the key you sign in with could be linked to the server, cw asks once whether to open the page for it, and
+again when the link is about to end. Without an answer within 10 seconds it signs in as before. It does not ask in
+a script or with a command after `--`; on Windows it prints the address instead. `cw apps ssh` has no such way in.
+
 ### An app's shell
 
 ```bash
