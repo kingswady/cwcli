@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kingswady/cwcli/internal/config"
 	"github.com/kingswady/cwcli/internal/platform"
 )
 
@@ -560,6 +561,40 @@ func TestACertificateSSHFailedWithIsTheLastWayIn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server is said to be linked when an answer names it first, not each time.
+func TestANewLinkIsSaidOnce(t *testing.T) {
+	p := newLinkedPlatform(t, linkedWeb())
+	h, _ := sshHarness(t, p.Server)
+	for range 3 { // the certificate has run out each time
+		h.run("servers", "ssh", "41")
+	}
+	if got := strings.Count(h.stderr.String(), "your key is linked to"); len(p.asked) != 3 || got != 1 {
+		t.Errorf("%d certificates, said %d times: %s", len(p.asked), got, h.stderr)
+	}
+}
+
+// Another cw may have kept a new certificate while ssh failed with the old one.
+func TestOnlyTheCertificateSSHFailedWithIsMarked(t *testing.T) {
+	dir := t.TempDir()
+	path := keptPath(dir, "41-odoo", ".json")
+	mark := func(kept sshCertificate, want bool) {
+		t.Helper()
+		if err := config.WritePrivateJSON(path, kept); err != nil {
+			t.Fatal(err)
+		}
+		if got := markFailed(dir, "41-odoo", sshCertificate{Serial: "7"}); got != want {
+			t.Errorf("serial %s, failed %v: marked %v, want %v", kept.Serial, kept.Failed, got, want)
+		}
+		raw, _ := os.ReadFile(path)
+		if marked := strings.Contains(string(raw), `"failed"`); marked != (want || kept.Failed) {
+			t.Errorf("serial %s: %s", kept.Serial, raw)
+		}
+	}
+	mark(sshCertificate{Serial: "7"}, true)
+	mark(sshCertificate{Serial: "8"}, false)
+	mark(sshCertificate{Serial: "7", Failed: true}, false) // said once
 }
 
 // The certificate's own file holds the certificate, not what came with it.
