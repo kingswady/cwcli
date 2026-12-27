@@ -2,6 +2,8 @@ package commands
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,9 @@ type linkedServer struct {
 	// Opens is odoo or root; root opens the odoo shell too.
 	Opens      string `json:"opens"`
 	ValidUntil string `json:"valid_until"`
+	// Token marks the API token whose answer named it: an answer names the
+	// servers of its token's namespaces only.
+	Token string `json:"token,omitempty"`
 }
 
 // label is the server's name on one line, or its id.
@@ -75,22 +80,58 @@ func readLinked(dir string) (linkedLists, error) {
 	return lists, nil
 }
 
-// keepLinked keeps the servers that hold login's key, in place of those kept
-// for it before. nil is a platform that does not say: what is kept stays.
+// keepLinked keeps the servers that hold login's key, in place of those this
+// token's answers named before, and says which are new. nil is a platform that
+// does not say: what is kept stays.
 func (a *App) keepLinked(c *platform.Client, login sshLogin, servers *[]linkedServer) {
 	if servers == nil {
 		return
 	}
 	lists, _ := readLinked(login.dir) // one that cannot be read is written anew
+	var before []linkedServer
 	lists = slices.DeleteFunc(lists, func(list linkedList) bool {
-		return list.Platform == c.Base && sameKey(list.PublicKey, login.public)
+		ours := list.Platform == c.Base && sameKey(list.PublicKey, login.public)
+		if ours {
+			before = append(before, list.Servers...)
+		}
+		return ours
 	})
-	if len(*servers) > 0 {
-		lists = append(lists, linkedList{Platform: c.Base, PublicKey: login.public, Servers: *servers})
+	token := tokenMark(c.Token)
+	var now []linkedServer
+	var learned []string
+	for _, server := range *servers {
+		server.Token = token
+		if !among(before, server.ID) {
+			learned = append(learned, server.label())
+		}
+		now = append(now, server)
+	}
+	for _, server := range before {
+		if server.Token != token && !among(now, server.ID) && a.clock().Before(validUntil(server.ValidUntil)) {
+			now = append(now, server)
+		}
+	}
+	if len(now) > 0 {
+		lists = append(lists, linkedList{Platform: c.Base, PublicKey: login.public, Servers: now})
 	}
 	if err := config.WritePrivateJSON(filepath.Join(login.dir, linkedFile), lists); err != nil {
 		fmt.Fprintf(a.stderr, "cw: could not keep the list of linked servers: %v\n", err)
+		return
 	}
+	if len(learned) > 0 {
+		fmt.Fprintf(a.stderr, "cw: your key is linked to %s: it signs you in there when %s does not answer\n",
+			strings.Join(learned, ", "), hostOf(c.Base))
+	}
+}
+
+func among(servers []linkedServer, id recordRef) bool {
+	return slices.ContainsFunc(servers, func(server linkedServer) bool { return server.ID == id })
+}
+
+// tokenMark tells one API token from another and says nothing of it.
+func tokenMark(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:6])
 }
 
 // find is the servers of the platform at base that hold any key and are meant
@@ -104,9 +145,8 @@ func (lists linkedLists) find(base, ref string) []linkedServer {
 		for _, server := range list.Servers {
 			id := server.ID.String()
 			named := id == ref || !isID(ref) && strings.EqualFold(output.Clean(server.Name), ref)
-			known := slices.ContainsFunc(found, func(other linkedServer) bool { return other.ID == server.ID })
 			// The id names files: nothing but an id will do.
-			if named && !known && isID(id) {
+			if named && !among(found, server.ID) && isID(id) {
 				found = append(found, server)
 			}
 		}
@@ -147,7 +187,7 @@ func (a *App) serverID(c *platform.Client, dir, ref, namespace string) (id strin
 	}
 	switch {
 	case len(found) == 0:
-		return "", nil, noWayIn(err, "%s is not linked to your key, as far as cw knows", ref)
+		return "", nil, noWayIn(err, "%s is not linked to your key, as far as cw knows%s", ref, lists.others(c.Base))
 	case len(found) > 1:
 		return "", nil, noWayIn(err, "%d linked servers are named %q: use the id, %s", len(found), ref, strings.Join(ids, " or "))
 	case namespace != "":
@@ -155,6 +195,24 @@ func (a *App) serverID(c *platform.Client, dir, ref, namespace string) (id strin
 		return "", nil, noWayIn(err, "cw cannot tell the namespace of the linked server %s now: use its id, %s", ref, ids[0])
 	}
 	return ids[0], err, nil
+}
+
+// others names the servers of the platform at base that are linked to a key,
+// with their ids: what else could have been meant.
+func (lists linkedLists) others(base string) string {
+	var names []string
+	for _, list := range lists {
+		for _, server := range list.Servers {
+			name := server.label() + " (" + plainLine(server.ID.String()) + ")"
+			if list.Platform == base && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "; linked are " + strings.Join(names, ", ")
 }
 
 // noWayIn is why cw does not sign in without the platform, on a line after
@@ -178,22 +236,21 @@ func (a *App) signInUnanswered(c *platform.Client, server sshServer, login sshLo
 		}
 		fmt.Fprintf(a.stderr, "cw: %s does not answer (%s); signing in to %s with %s\n", hostOf(c.Base), plainLine(why), name, with)
 	}
-	// Without a host key to check, a certificate is no way in here either.
-	if kept, ok := a.keptCertificate(login.dir, server.kept(), login.public); ok && len(hostKeys(kept.KnownHosts)) > 0 {
+	certified := func(kept sshCertificate) error {
 		say("the certificate it signed before, valid until " + output.Clean(kept.ValidBefore) + " UTC")
 		return a.signInCertified(server, login, kept)
 	}
-	if readErr != nil {
-		return noWayIn(silence, "the list of linked servers cannot be read: %v", readErr)
+	kept, valid := a.keptCertificate(login.dir, server.kept(), login.public)
+	// Without a host key to check, a certificate is no way in here either.
+	valid = valid && len(hostKeys(kept.KnownHosts)) > 0
+	if valid && !kept.Failed {
+		return certified(kept)
 	}
-	linked, held := lists.holding(c.Base, server.id, login.public)
-	if !held {
-		if len(lists.find(c.Base, server.id)) > 0 {
-			return noWayIn(silence, "%s is linked to another key of yours, not to %s: name that one with --key", name, login.key)
+	linked, err := a.usableLink(c.Base, server, login, lists, readErr, name)
+	if err != nil {
+		if valid {
+			return certified(kept) // ssh failed with it once: it may have been the connection
 		}
-		return noWayIn(silence, "%s is not linked to your key, as far as cw knows", name)
-	}
-	if err := a.linkedRefusal(linked, server.account); err != nil {
 		return noWayIn(silence, "%v", err)
 	}
 	args, err := linkedArgs(login, server.account, linked)
@@ -202,6 +259,21 @@ func (a *App) signInUnanswered(c *platform.Client, server sshServer, login sshLo
 	}
 	say("your linked key")
 	return a.runSSH(args)
+}
+
+// usableLink is the linked server the key signs in to now, or why there is none.
+func (a *App) usableLink(base string, server sshServer, login sshLogin, lists linkedLists, readErr error, name string) (linkedServer, error) {
+	if readErr != nil {
+		return linkedServer{}, fmt.Errorf("the list of linked servers cannot be read: %w", readErr)
+	}
+	linked, held := lists.holding(base, server.id, login.public)
+	switch {
+	case held:
+		return linked, a.linkedRefusal(linked, server.account)
+	case len(lists.find(base, server.id)) > 0:
+		return linkedServer{}, fmt.Errorf("%s is linked to another key of yours, not to %s: name that one with --key", name, login.key)
+	}
+	return linkedServer{}, fmt.Errorf("%s is not linked to your key, as far as cw knows%s", name, lists.others(base))
 }
 
 // linkedRefusal is why the key linked to server does not sign in to account now, or nil.
@@ -324,10 +396,13 @@ func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) (
 	case "y", "yes":
 		a.openLink(address)
 		return true, true
-	default:
+	case "n", "no", "":
 		fmt.Fprintln(a.stderr, "cw: not now; My Settings → SSH Keys links it any time")
+		return true, false
 	}
-	return true, false
+	// Begun before the question came. Not repeated here: it may be a passphrase.
+	fmt.Fprintln(a.stderr, "cw: that line was read here, not by ssh: type it again")
+	return false, false
 }
 
 // openLink opens the platform's own page in the browser, and prints it: the

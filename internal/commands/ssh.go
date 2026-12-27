@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kingswady/cwcli/internal/config"
 	"github.com/kingswady/cwcli/internal/output"
 	"github.com/kingswady/cwcli/internal/platform"
 )
@@ -80,6 +81,9 @@ type sshCertificate struct {
 	// not kept with it. nil from a platform before linked keys.
 	Link          *linkOffer      `json:"link,omitempty"`
 	LinkedServers *[]linkedServer `json:"linked_servers,omitempty"`
+	// Failed: ssh failed with it once. A new one is asked for; it is used again
+	// only where there is no other way in.
+	Failed bool `json:"failed,omitempty"`
 	// reused: it came from cw's folder, not from the platform just now.
 	reused bool
 }
@@ -146,8 +150,9 @@ func (a *App) ssh(args []string) error {
 			"passphrase).\n\n"+
 			"When the platform does not answer, cw signs in with the certificate it kept while that is valid,\n"+
 			"else with the key itself where it is linked to the server (My Settings → SSH Keys). cw learns which\n"+
-			"servers those are each time it asks for a certificate, and offers once to link a server that is not.\n"+
-			"When the platform refuses, cw stops.\n\n"+
+			"servers those are each time it asks for a new certificate, and offers once to link a server that is\n"+
+			"not. It then finds a linked server by its id or name, any other by its id. When the platform\n"+
+			"refuses, cw stops.\n\n"+
 			"The key is --key, else the path in "+keyVariable+"_<server id> (the id cw servers lists, as in\n"+
 			keyVariable+"_srv_7k2m9xq4pzta, or in capitals), else the path in "+keyVariable+".\n\nFlags:\n")
 		fs.PrintDefaults()
@@ -202,13 +207,12 @@ func (a *App) ssh(args []string) error {
 		return err
 	}
 	a.keepLinked(c, login, certificate.LinkedServers)
-	linking := a.offerLink(c, server, login, certificate.Link)
-	err = a.signInCertified(server, login, certificate)
-	if linking {
-		// The next sign-in asks anew: the answer is how cw learns of the link.
+	if a.offerLink(c, server, login, certificate.Link) {
+		// The next sign-in, also one made during this, asks anew: the answer is
+		// how cw learns of the link.
 		_ = os.Remove(keptPath(dir, server.kept(), ".json"))
 	}
-	return err
+	return a.signInCertified(server, login, certificate)
 }
 
 // sshLogin is what cw servers ssh signs in with: the private key, its public
@@ -345,7 +349,7 @@ func (a *App) serverCertificate(c *platform.Client, server sshServer, public, di
 // one from the platform, kept once it is what was asked.
 func (a *App) certificate(c *platform.Client, req certificateRequest, public, dir string) (sshCertificate, error) {
 	if !req.fresh {
-		if kept, ok := a.keptCertificate(dir, req.kept, public); ok {
+		if kept, ok := a.keptCertificate(dir, req.kept, public); ok && !kept.Failed {
 			return kept, nil
 		}
 	}
@@ -476,12 +480,24 @@ func optionPath(path string) string {
 func (a *App) signIn(args []string, dir, kept string, certificate sshCertificate) error {
 	err := a.runSSH(args)
 	var exit interface{ ExitCode() int }
-	if certificate.reused && errors.As(err, &exit) && exit.ExitCode() == sshFailed &&
-		os.Remove(keptPath(dir, kept, ".json")) == nil {
+	if certificate.reused && errors.As(err, &exit) && exit.ExitCode() == sshFailed && markFailed(dir, kept, certificate) {
 		fmt.Fprintf(a.stderr, "cw: ssh failed with certificate %s, kept from an earlier sign-in (revoked, or the "+
 			"connection broke); cw let it go: run the command again for a new one\n", certificate.Serial)
 	}
 	return err
+}
+
+// markFailed marks the kept certificate as one ssh failed with, unless it was
+// marked before or another cw put a new one in its place.
+func markFailed(dir, kept string, certificate sshCertificate) bool {
+	path := keptPath(dir, kept, ".json")
+	var now sshCertificate
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &now) != nil || now.Serial != certificate.Serial || now.Failed {
+		return false
+	}
+	now.Failed = true
+	return config.WritePrivateJSON(path, now) == nil
 }
 
 // runSSH runs ssh in this terminal; tests replace it.

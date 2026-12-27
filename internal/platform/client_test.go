@@ -84,7 +84,7 @@ func TestNoAnswerIsSilenceNotARefusal(t *testing.T) {
 		{"an unknown token", 401, fmt.Sprintf(refusal, "invalid_token"), ""},
 		{"not found", 404, fmt.Sprintf(refusal, "not_found"), ""},
 		{"a rate limit", 429, fmt.Sprintf(refusal, "rate_limited"), ""},
-		{"the API's own error", 500, fmt.Sprintf(refusal, "internal_error"), ""},
+		{"the API broke down", 500, fmt.Sprintf(refusal, "internal_error"), "HTTP 500"},
 		{"the API's own 503", 503, fmt.Sprintf(refusal, "unavailable"), ""},
 		{"a code like one of cw's", 502, fmt.Sprintf(refusal, "bad_response"), ""},
 		{"a redirect", 302, "<html>moved</html>", ""},

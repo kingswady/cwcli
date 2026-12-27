@@ -140,6 +140,7 @@ func TestLinkedKeySignsInWhenThePlatformDoesNotAnswer(t *testing.T) {
 			w.WriteHeader(503)
 			w.Write([]byte(`{"message":"no upstream"}`))
 		}, "HTTP 503"},
+		"the API broke down": {refusal(500, "internal_error"), "HTTP 500"},
 	}
 	for name, tc := range cases {
 		for _, ref := range []string{"41", "web-1", "WEB-1"} {
@@ -262,7 +263,6 @@ func TestLinkedKeyIsNotTriedWhenThePlatformRefuses(t *testing.T) {
 		"token revoked":    refusal(401, "invalid_token"),
 		"no such server":   refusal(404, "not_found"),
 		"too many":         refusal(429, "rate_limited"),
-		"its own error":    refusal(500, "internal_error"),
 		"its own 503":      refusal(503, "unavailable"),
 		"its own 502":      refusal(502, "bad_response"),
 		"writes are off":   refusal(403, "writes_disabled"),
@@ -346,7 +346,10 @@ func TestWithoutAUsableLinkCwStopsAndSaysWhy(t *testing.T) {
 		{"not linked, by id", nil, []string{"41"}, "41 is not linked to your key, as far as cw knows"},
 		{"not linked, by name", nil, []string{"web-1"}, "web-1 is not linked to your key, as far as cw knows"},
 		{"another server is", []map[string]any{linkedWeb("id", "42", "name", "db-1")}, []string{"web-1"},
-			"web-1 is not linked to your key, as far as cw knows"},
+			"web-1 is not linked to your key, as far as cw knows; linked are db-1 (42)\n"},
+		// The platform takes a server's number too, and names it by its id only.
+		{"by its number", []map[string]any{linkedWeb("id", "srv_7k2m9xq4pzta")}, []string{"41"},
+			"41 is not linked to your key, as far as cw knows; linked are web-1 (srv_7k2m9xq4pzta)\n"},
 		{"ended", []map[string]any{linkedWeb("valid_until", ended)}, []string{"web-1"},
 			"your key's link to web-1 ended " + ended + " UTC"},
 		{"no readable end", []map[string]any{linkedWeb("valid_until", "soon")}, []string{"web-1"}, "your key's link to web-1 ended soon UTC"},
@@ -485,6 +488,80 @@ func TestLinkedServersAreKeptPerPlatformAndKey(t *testing.T) {
 	held(0, 1, 1)
 }
 
+// An answer names the servers of its token's namespaces: another token's stay
+// until they end, or until an answer names them anew.
+func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
+	p := newLinkedPlatform(t, linkedWeb(), linkedWeb("id", "43", "name", "old-1", "valid_until", soonOver()))
+	h, _ := signedIn(t, p)
+	dir := sshFolder(h)
+	c := &platform.Client{Base: p.URL, Token: "another"}
+	login := sshLogin{public: publicKey, dir: dir}
+	keep := func(want string, servers ...linkedServer) {
+		t.Helper()
+		h.app.keepLinked(c, login, &servers)
+		lists, err := readLinked(dir)
+		var got []string
+		for _, list := range lists {
+			for _, server := range list.Servers {
+				got = append(got, server.ID.String()+" "+server.Host)
+			}
+		}
+		if err != nil || strings.Join(got, ", ") != want {
+			t.Errorf("kept %q %v, want %q", got, err, want)
+		}
+	}
+	now := time.Now()
+	h.app.clock = func() time.Time { return now.Add(time.Hour) } // old-1 has ended
+	db := linkedServer{ID: "42", Name: "db-1", Host: "192.0.2.42", ValidUntil: inDays(9)}
+	keep("42 192.0.2.42, 41 192.0.2.9", db)
+	keep("41 192.0.2.9") // this token's own are what its last answer says
+	keep("41 192.0.2.77", linkedServer{ID: "41", Name: "web-1", Host: "192.0.2.77", ValidUntil: inDays(9)})
+	raw, err := os.ReadFile(filepath.Join(dir, linkedFile))
+	if err != nil || strings.Contains(string(raw), "another") {
+		t.Errorf("%s %v: no token is kept", raw, err)
+	}
+}
+
+// ssh failed once with the kept certificate, maybe for a lost connection: in an
+// outage it is still used where there is no linked key, and never before one.
+func TestACertificateSSHFailedWithIsTheLastWayIn(t *testing.T) {
+	for name, held := range map[string][]map[string]any{"linked": {linkedWeb()}, "not linked": nil} {
+		t.Run(name, func(t *testing.T) {
+			p := newLinkedPlatform(t, held...)
+			p.validBefore = inAnHour()
+			h, ran := signedIn(t, p)
+			p.outage = page(503)
+			fail := true
+			h.app.sshRunner = func(args []string) error {
+				*ran = args
+				if fail {
+					return sshExit(255)
+				}
+				return nil
+			}
+			h.run("servers", "ssh", "41")
+			certified := sshCommandLine(h, "odoo", "appshell")
+			if got := strings.Join(*ran, " "); got != certified {
+				t.Fatalf("ssh %s", got)
+			}
+			fail = false
+			want := certified
+			if held != nil {
+				want = linkedCommandLine(h, "appshell")
+			}
+			for range 2 {
+				if code := h.run("servers", "ssh", "41"); code != 0 || strings.Join(*ran, " ") != want {
+					t.Errorf("exit %d, ssh\n got %s\nwant %s", code, strings.Join(*ran, " "), want)
+				}
+			}
+			p.outage = nil
+			if code := h.run("servers", "ssh", "41"); code != 0 || len(p.asked) != 2 {
+				t.Errorf("exit %d, %d certificates: the platform is back, a new one is asked for", code, len(p.asked))
+			}
+		})
+	}
+}
+
 // The certificate's own file holds the certificate, not what came with it.
 func TestLinkIsNotKeptWithTheCertificate(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb())
@@ -554,9 +631,7 @@ func offering(t *testing.T, ends string) (*linkedPlatform, string) {
 }
 
 func TestTheOfferToLinkIsAskedOnce(t *testing.T) {
-	for answer, opens := range map[string]bool{
-		"y\n": true, "Yes\n": true, "n\n": false, "\n": false, "": false, "ls\n": false,
-	} {
+	for answer, opens := range map[string]bool{"y\n": true, "Yes\n": true, "n\n": false, "No\n": false, "\n": false, "": false} {
 		t.Run(answer, func(t *testing.T) {
 			p, address := offering(t, "")
 			h, ran := sshHarness(t, p.Server)
@@ -583,6 +658,24 @@ func TestTheOfferToLinkIsAskedOnce(t *testing.T) {
 				t.Errorf("ssh %s", got)
 			}
 		})
+	}
+}
+
+// A line begun for ssh before the question came is no answer: it is asked again
+// with the next new certificate, and the line, maybe a passphrase, not repeated.
+func TestALineMeantForSSHIsNoAnswer(t *testing.T) {
+	p, _ := offering(t, "")
+	h, ran := sshHarness(t, p.Server)
+	q := &question{answer: "docker ps\n"}
+	q.at(h)
+	for want := 1; want <= 2; want++ {
+		if code := h.run("servers", "ssh", "41"); code != 0 || *ran == nil || len(q.asked) != want || len(q.opened) != 0 {
+			t.Fatalf("exit %d, ssh %v, asked %d times, want %d", code, *ran, len(q.asked), want)
+		}
+	}
+	if want := "cw: that line was read here, not by ssh: type it again\n"; !strings.HasSuffix(h.stderr.String(), want) ||
+		strings.Contains(h.stderr.String(), "docker") {
+		t.Errorf("want %q at the end of %q", want, h.stderr)
 	}
 }
 
@@ -745,6 +838,32 @@ func TestAfterAYesTheNextSignInAsksThePlatformAgain(t *testing.T) {
 		if len(p.asked) != want {
 			t.Errorf("answered %q: %d certificates, want %d", answer, len(p.asked), want)
 		}
+	}
+}
+
+// Also in a second terminal, while the first session is still open.
+func TestAfterAYesASignInDuringTheFirstOneLearnsOfTheLink(t *testing.T) {
+	p, _ := offering(t, "")
+	p.validBefore = inAnHour()
+	h, _ := sshHarness(t, p.Server)
+	(&question{answer: "y\n"}).at(h)
+	sessions := 0
+	h.app.sshRunner = func([]string) error {
+		if sessions++; sessions == 1 {
+			p.link, p.held = nil, []map[string]any{linkedWeb()}
+			if code := h.run("servers", "ssh", "41"); code != 0 {
+				t.Errorf("exit %d: %s", code, h.stderr)
+			}
+		}
+		return nil
+	}
+	if code := h.run("servers", "ssh", "41"); code != 0 || len(p.asked) != 2 {
+		t.Fatalf("exit %d, %d certificates, want 2: %s", code, len(p.asked), h.stderr)
+	}
+	want := "cw: your key is linked to web-1: it signs you in there when " + p.host() + " does not answer\n"
+	if lists, err := readLinked(sshFolder(h)); err != nil || len(lists.find(p.URL, "web-1")) != 1 ||
+		strings.Count(h.stderr.String(), want) != 1 {
+		t.Errorf("kept %v %v, stderr %q", lists, err, h.stderr)
 	}
 }
 

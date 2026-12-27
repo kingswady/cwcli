@@ -208,15 +208,16 @@ func (e *NetworkError) why() string {
 
 // NoAnswer says whether err means that the platform did not answer, and why in
 // a few words ("HTTP 503"): the request got no answer at all, or what answered
-// was not the API. A refusal in the API's own JSON is an answer whatever its
-// status, and so is a redirect.
+// was not the API, or the API broke down over it (internal_error: it decided
+// nothing). A refusal in the API's own JSON is an answer whatever its status,
+// and so is a redirect.
 func NoAnswer(err error) (why string, silent bool) {
 	var network *NetworkError
 	if errors.As(err, &network) {
 		return network.why(), true
 	}
 	var other *APIError
-	if !errors.As(err, &other) || !other.NotAPI {
+	if !errors.As(err, &other) || !other.NotAPI && other.Code != "internal_error" {
 		return "", false
 	}
 	if other.Status < http.StatusInternalServerError {
