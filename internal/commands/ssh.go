@@ -208,9 +208,11 @@ func (a *App) ssh(args []string) error {
 	}
 	a.keepLinked(c, login, certificate.LinkedServers)
 	if a.offerLink(c, server, login, certificate.Link) {
-		// The next sign-in, also one made during this, asks anew: the answer is
-		// how cw learns of the link.
-		_ = os.Remove(keptPath(dir, server.kept(), ".json"))
+		// The next sign-in to either account, also one made during this, asks
+		// anew: the answer is how cw learns of the link.
+		for _, account := range []string{odooAccount, rootAccount} {
+			_ = os.Remove(keptPath(dir, sshServer{id: id, account: account}.kept(), ".json"))
+		}
 	}
 	return a.signInCertified(server, login, certificate)
 }

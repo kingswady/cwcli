@@ -876,6 +876,29 @@ func TestAfterAYesTheNextSignInAsksThePlatformAgain(t *testing.T) {
 	}
 }
 
+// Also to the other account, whose certificate was kept from before the question.
+func TestAfterAYesTheOtherAccountAsksThePlatformAgainToo(t *testing.T) {
+	for _, accounts := range [][2]string{{"root", "odoo"}, {"odoo", "root"}} {
+		p, _ := offering(t, "")
+		p.validBefore = inAnHour()
+		h, _ := sshHarness(t, p.Server)
+		sign := func(account string) {
+			if code := h.run("servers", "ssh", "41", "-u", account); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+		}
+		sign(accounts[0]) // where nobody can be asked: the certificate is kept
+		(&question{answer: "y\n"}).at(h)
+		sign(accounts[1])
+		p.link, p.held = nil, []map[string]any{linkedWeb()}
+		sign(accounts[0])
+		lists, err := readLinked(sshFolder(h))
+		if err != nil || len(p.asked) != 3 || len(lists.find(p.URL, "web-1")) != 1 {
+			t.Errorf("%s then %s: %d certificates, want 3; kept %v %v", accounts[0], accounts[1], len(p.asked), lists, err)
+		}
+	}
+}
+
 // Also in a second terminal, while the first session is still open.
 func TestAfterAYesASignInDuringTheFirstOneLearnsOfTheLink(t *testing.T) {
 	p, _ := offering(t, "")
