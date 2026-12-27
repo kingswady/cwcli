@@ -199,6 +199,17 @@ func TestLinkedKeySignsInWhenThePlatformCannotBeReached(t *testing.T) {
 	}
 }
 
+// A link that never ends comes with a date too, in 2100.
+func TestALinkThatNeverEndsSignsIn(t *testing.T) {
+	p := newLinkedPlatform(t, linkedWeb("valid_until", "2100-01-01 00:00:00"))
+	h, ran := signedIn(t, p)
+	h.app.clock = func() time.Time { return time.Now().AddDate(20, 0, 0) }
+	p.Close()
+	if code := h.run("servers", "ssh", "web-1"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+		t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
+	}
+}
+
 // A platform that takes the connection and says nothing is given up on after
 // signInPatience, not after four times the client's half minute.
 func TestLinkedKeySignsInSoonWhenThePlatformHangs(t *testing.T) {
@@ -490,7 +501,7 @@ func TestLinkedServersAreKeptPerPlatformAndKey(t *testing.T) {
 }
 
 // An answer names the servers of its token's namespaces: another token's stay
-// until they end, or until an answer names them anew.
+// until they end, an answer names them anew, or no such token can live any more.
 func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb(), linkedWeb("id", "43", "name", "old-1", "valid_until", soonOver()))
 	h, _ := signedIn(t, p)
@@ -517,6 +528,13 @@ func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
 	keep("42 192.0.2.42, 41 192.0.2.9", db)
 	keep("41 192.0.2.9") // this token's own are what its last answer says
 	keep("41 192.0.2.77", linkedServer{ID: "41", Name: "web-1", Host: "192.0.2.77", ValidUntil: inDays(9)})
+	never := linkedServer{ID: "44", Name: "app-1", Host: "192.0.2.44", ValidUntil: "2100-01-01 00:00:00"}
+	keep("44 192.0.2.44", never)
+	c.Token = "a third"
+	h.app.clock = func() time.Time { return now.AddDate(0, 0, 29) }
+	keep("44 192.0.2.44")
+	h.app.clock = func() time.Time { return now.AddDate(0, 0, 31) }
+	keep("")
 	raw, err := os.ReadFile(filepath.Join(dir, linkedFile))
 	if err != nil || strings.Contains(string(raw), "another") {
 		t.Errorf("%s %v: no token is kept", raw, err)

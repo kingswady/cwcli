@@ -21,9 +21,8 @@ import (
 	"github.com/kingswady/cwcli/internal/platform"
 )
 
-// A linked key is a person's own SSH key that the platform put on a server,
-// with an end date: the way in while the platform does not answer, and only
-// then. Every certificate's answer says which servers hold the key it was
+// A linked key is a person's own SSH key that the platform put on a server:
+// the way in while the platform does not answer, and only then. Every certificate's answer says which servers hold the key it was
 // asked with (linked_servers) and whether this one could (link). The
 // platform's side, in deployment_workflow: docs/specs/linked-keys.md.
 
@@ -32,6 +31,9 @@ const (
 	linkAnswersFile = "link-answers.json"
 	// linkQuestionWait is how long ssh waits for an answer to the question.
 	linkQuestionWait = 10 * time.Second
+	// linkedFromOldToken is how long a server another API token named is kept
+	// unsaid: no token that asks for certificates lives longer.
+	linkedFromOldToken = 30 * 24 * time.Hour
 )
 
 // linkedServer is a server that holds a key, as the platform last said.
@@ -42,11 +44,14 @@ type linkedServer struct {
 	Port       json.Number `json:"port"`
 	KnownHosts []string    `json:"known_hosts"`
 	// Opens is odoo or root; root opens the odoo shell too.
-	Opens      string `json:"opens"`
+	Opens string `json:"opens"`
+	// ValidUntil is in 2100 for a link that never ends.
 	ValidUntil string `json:"valid_until"`
 	// Token marks the API token whose answer named it: an answer names the
 	// servers of its token's namespaces only.
 	Token string `json:"token,omitempty"`
+	// Named is when an answer last named it.
+	Named time.Time `json:"named"`
 }
 
 // label is the server's name on one line, or its id.
@@ -96,18 +101,19 @@ func (a *App) keepLinked(c *platform.Client, login sshLogin, servers *[]linkedSe
 		}
 		return ours
 	})
-	token := tokenMark(c.Token)
+	token, at := tokenMark(c.Token), a.clock().UTC().Truncate(time.Second)
 	var now []linkedServer
 	var learned []string
 	for _, server := range *servers {
-		server.Token = token
+		server.Token, server.Named = token, at
 		if !among(before, server.ID) {
 			learned = append(learned, server.label())
 		}
 		now = append(now, server)
 	}
 	for _, server := range before {
-		if server.Token != token && !among(now, server.ID) && a.clock().Before(validUntil(server.ValidUntil)) {
+		lasts := at.Before(validUntil(server.ValidUntil)) && at.Before(server.Named.Add(linkedFromOldToken))
+		if server.Token != token && !among(now, server.ID) && lasts {
 			now = append(now, server)
 		}
 	}

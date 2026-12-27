@@ -310,7 +310,8 @@ The key is `--key`, else the path in `CW_SERVER_SSH_<server id>` (the id `cw ser
 ### When the platform does not answer
 
 A certificate is signed per sign-in, so there is none to be had while the platform is down. For that time you can
-link your key to a server (My Settings → SSH Keys): the server then takes the key itself, for 90 days.
+link your key to a server (My Settings → SSH Keys): the server then takes the key itself, until
+you remove it or the end you chose while linking has come.
 
 | The platform                                                                   | What `cw servers ssh` does                                                |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
