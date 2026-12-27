@@ -268,10 +268,10 @@ func (l linkAnswer) sameLink(other linkAnswer) bool {
 
 // offerLink asks once, per server and key, whether to link the key, and again
 // when its link is about to end. It never holds the sign-in up for longer than
-// the question waits, and never fails it.
-func (a *App) offerLink(c *platform.Client, server sshServer, login sshLogin, link *linkOffer) {
+// the question waits, and never fails it. True when the person went to link it.
+func (a *App) offerLink(c *platform.Client, server sshServer, login sshLogin, link *linkOffer) (linking bool) {
 	if link == nil || !link.Offer || len(login.command) > 0 || !a.stdinIsTerminal() || !a.stderrIsTerminal() {
-		return
+		return false
 	}
 	about := linkAnswer{Platform: c.Base, Server: recordRef(server.id), PublicKey: login.public, Ends: link.Ends}
 	path := filepath.Join(login.dir, linkAnswersFile)
@@ -281,10 +281,11 @@ func (a *App) offerLink(c *platform.Client, server sshServer, login sshLogin, li
 	}
 	at := slices.IndexFunc(answers, about.sameLink)
 	if at >= 0 && (link.Ends == "" || answers[at].Ends == link.Ends) {
-		return
+		return false
 	}
-	if !a.askToLink(c, server, link) {
-		return
+	asked, linking := a.askToLink(c, server, link)
+	if !asked {
+		return false
 	}
 	if at >= 0 {
 		answers[at] = about
@@ -294,10 +295,11 @@ func (a *App) offerLink(c *platform.Client, server sshServer, login sshLogin, li
 	if err := config.WritePrivateJSON(path, answers); err != nil {
 		fmt.Fprintf(a.stderr, "cw: could not keep the answer: %v\n", err)
 	}
+	return linking
 }
 
-// askToLink asks, and on yes opens the page; false when it could not ask now.
-func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) bool {
+// askToLink asks, and on yes opens the page; asked is false when it could not ask now.
+func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) (asked, linking bool) {
 	host := hostOf(c.Base)
 	about := fmt.Sprintf("cw: your key is not linked to %s; linked, it signs you in when %s does not answer\n", server.typed, host)
 	if link.Ends != "" {
@@ -307,24 +309,25 @@ func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) b
 	address, err := onPlatform(c.Base, link.URL)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "%scw: %v; My Settings → SSH Keys links it\n", about, err)
-		return true
+		return true, false
 	}
 	if a.askLine == nil {
 		fmt.Fprintf(a.stderr, "%scw: link it: %s\n", about, address)
-		return true
+		return true, false
 	}
 	seconds := strconv.Itoa(int(linkQuestionWait.Seconds()))
 	answer, asked := a.askLine(about+"Link it now? [y/N] ("+seconds+" s) ", linkQuestionWait)
 	if !asked {
-		return false
+		return false, false
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
 		a.openLink(address)
+		return true, true
 	default:
 		fmt.Fprintln(a.stderr, "cw: not now; My Settings → SSH Keys links it any time")
 	}
-	return true
+	return true, false
 }
 
 // openLink opens the platform's own page in the browser, and prints it: the

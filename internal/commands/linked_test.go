@@ -729,6 +729,25 @@ func TestNoBrowserIsNoFailureOfTheSignIn(t *testing.T) {
 	}
 }
 
+// The list of linked servers comes with a certificate only: after a yes the
+// next sign-in asks for a new one, after a no it uses the one it kept.
+func TestAfterAYesTheNextSignInAsksThePlatformAgain(t *testing.T) {
+	for answer, want := range map[string]int{"y\n": 2, "n\n": 1} {
+		p, _ := offering(t, "")
+		p.validBefore = inAnHour()
+		h, _ := sshHarness(t, p.Server)
+		(&question{answer: answer}).at(h)
+		for range 2 {
+			if code := h.run("servers", "ssh", "41"); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+		}
+		if len(p.asked) != want {
+			t.Errorf("answered %q: %d certificates, want %d", answer, len(p.asked), want)
+		}
+	}
+}
+
 // Where cw cannot wait for a line (Windows) it prints the address, once.
 func TestWithoutAQuestionTheAddressIsPrintedOnce(t *testing.T) {
 	p, address := offering(t, "")

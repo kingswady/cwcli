@@ -202,8 +202,13 @@ func (a *App) ssh(args []string) error {
 		return err
 	}
 	a.keepLinked(c, login, certificate.LinkedServers)
-	a.offerLink(c, server, login, certificate.Link)
-	return a.signInCertified(server, login, certificate)
+	linking := a.offerLink(c, server, login, certificate.Link)
+	err = a.signInCertified(server, login, certificate)
+	if linking {
+		// The next sign-in asks anew: the answer is how cw learns of the link.
+		_ = os.Remove(keptPath(dir, server.kept(), ".json"))
+	}
+	return err
 }
 
 // sshLogin is what cw servers ssh signs in with: the private key, its public
