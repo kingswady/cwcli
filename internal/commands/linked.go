@@ -304,7 +304,11 @@ func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) b
 		about = fmt.Sprintf("cw: your key's link to %s ends %s UTC; it signs you in when %s does not answer\n",
 			server.typed, plainLine(link.Ends), host)
 	}
-	address := plainLine(link.URL)
+	address, err := onPlatform(c.Base, link.URL)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "%scw: %v; My Settings → SSH Keys links it\n", about, err)
+		return true
+	}
 	if a.askLine == nil {
 		fmt.Fprintf(a.stderr, "%scw: link it: %s\n", about, address)
 		return true
@@ -316,7 +320,7 @@ func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) b
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
-		a.openLink(c, address)
+		a.openLink(address)
 	default:
 		fmt.Fprintln(a.stderr, "cw: not now; My Settings → SSH Keys links it any time")
 	}
@@ -325,22 +329,22 @@ func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) b
 
 // openLink opens the platform's own page in the browser, and prints it: the
 // sign-in goes on whether a browser opens or not.
-func (a *App) openLink(c *platform.Client, address string) {
-	if !ofPlatform(c.Base, address) {
-		fmt.Fprintf(a.stderr, "cw: not opened, as it is no address of %s: %s\n", hostOf(c.Base), address)
-		return
-	}
+func (a *App) openLink(address string) {
 	fmt.Fprintf(a.stderr, "cw: opening %s\n", address)
 	if err := a.openBrowser(address); err != nil {
 		fmt.Fprintf(a.stderr, "cw: no browser opened (%v): open the address yourself\n", err)
 	}
 }
 
-// ofPlatform: address is an http or https one on the platform's own host.
-func ofPlatform(base, address string) bool {
-	parsed, err := url.Parse(address)
-	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.User == nil &&
-		strings.EqualFold(parsed.Host, hostOf(base))
+// onPlatform is the page the platform names, on the host cw is logged in to:
+// never another one, and right where the platform goes by two names
+// (www.cloudwady.com, whose own links say cloudwady.com).
+func onPlatform(base, address string) (string, error) {
+	page, err := url.Parse(address)
+	if err != nil || !strings.HasPrefix(page.Path, "/") {
+		return "", errors.New("the platform named no page to link it on")
+	}
+	return base + page.RequestURI(), nil
 }
 
 // hostOf is a platform's name as cw says it: cloudwady.com.

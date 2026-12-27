@@ -681,33 +681,36 @@ func TestAKeptCertificateAsksNothing(t *testing.T) {
 }
 
 func TestOnlyThePlatformsOwnPagesAreOpened(t *testing.T) {
-	for address, ours := range map[string]bool{
-		"https://cloudwady.com/dashboard/server/41?menu=users&link_key=1": true,
-		"http://CloudWady.com/x":                true,
-		"https://cloudwady.com.evil.example/x":  false,
-		"https://cloudwady.com@evil.example/x":  false,
-		"https://evil.example@cloudwady.com/x":  false,
-		"https://evil.example/cloudwady.com":    false,
-		"https://cloudwady.com:8443/x":          false,
-		"file:///Applications/Calculator.app":   false,
-		"ssh://cloudwady.com/x":                 false,
-		"-a Calculator https://cloudwady.com/x": false,
-		"/dashboard/server/41":                  false,
-		"":                                      false,
+	const page = "https://www.cloudwady.com/dashboard/server/41?menu=users&link_key=1"
+	for address, want := range map[string]string{
+		page: page,
+		// The platform's links carry its own name, whichever cw is logged in to.
+		"https://cloudwady.com/dashboard/server/41?menu=users&link_key=1": page,
+		"https://evil.example/x":               "https://www.cloudwady.com/x",
+		"https://cloudwady.com@evil.example/x": "https://www.cloudwady.com/x",
+		"file:///Applications/Calculator.app":  "https://www.cloudwady.com/Applications/Calculator.app",
+		"/dashboard/server/41":                 "https://www.cloudwady.com/dashboard/server/41",
+		"https://cloudwady.com//evil.example":  "https://www.cloudwady.com//evil.example",
+		"https://cloudwady.com/a\x1b[2Jb":      "",
+		"-a Calculator https://cloudwady.com/": "",
+		"javascript:alert(1)":                  "",
+		"https://cloudwady.com":                "",
+		"":                                     "",
 	} {
-		if got := ofPlatform("https://cloudwady.com", address); got != ours {
-			t.Errorf("%q: %v, want %v", address, got, ours)
+		got, err := onPlatform("https://www.cloudwady.com", address)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q, %v; want %q", address, got, err, want)
 		}
 	}
 	p, _ := offering(t, "")
-	p.link.(map[string]any)["url"] = "https://evil.example/\x1b[2Jx"
+	p.link.(map[string]any)["url"] = "javascript:alert(1)"
 	h, ran := sshHarness(t, p.Server)
 	q := &question{answer: "y\n"}
 	q.at(h)
 	if code := h.run("servers", "ssh", "41"); code != 0 || *ran == nil || len(q.opened) != 0 {
 		t.Errorf("exit %d, ssh %v, opened %q", code, *ran, q.opened)
 	}
-	if want := "cw: not opened, as it is no address of " + p.host() + ": https://evil.example/[2Jx\n"; !strings.Contains(h.stderr.String(), want) {
+	if want := "cw: the platform named no page to link it on; My Settings → SSH Keys links it\n"; !strings.Contains(h.stderr.String(), want) {
 		t.Errorf("want %q in %q", want, h.stderr)
 	}
 }
