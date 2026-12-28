@@ -149,6 +149,10 @@ var cellStyles = map[string]func(string) string{
 		return map[string]string{"production": Red, "staging": Yellow, "development": Cyan}[v]
 	},
 	"state": stateColor,
+	// Asleep and standby are off on purpose: nothing to act on.
+	"status": func(v string) string {
+		return map[string]string{"online": Green, "off": Red, "unknown": Yellow, "asleep": Dim, "standby": Dim}[v]
+	},
 	"backup_health": func(v string) string {
 		return map[string]string{"healthy": Green, "warning": Yellow, "critical": Red, "none": Dim}[v]
 	},

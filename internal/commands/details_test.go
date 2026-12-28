@@ -70,7 +70,7 @@ func TestAnOlderPlatformsAppShowsItsOneURL(t *testing.T) {
 	if !strings.Contains(out, "URL:") || !strings.Contains(out, "https://shop.example") {
 		t.Errorf("stdout:\n%s", out)
 	}
-	for _, absent := range []string{"URLs:", "Repositories:", "Upgrade:", "Base image", "Newest build:"} {
+	for _, absent := range []string{"URLs:", "Repositories:", "Upgrade:", "Base image", "Newest build:", "Status:", "Seen:"} {
 		if strings.Contains(out, absent) {
 			t.Errorf("%s without the data:\n%s", absent, out)
 		}

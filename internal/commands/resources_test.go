@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kingswady/cwcli/internal/output"
 )
@@ -159,6 +160,55 @@ func TestAppsTable(t *testing.T) {
 	}
 	if strings.Contains(out, "NAMESPACE") {
 		t.Errorf("one namespace: the column is noise\n%s", out)
+	}
+}
+
+// header is the columns of the first table in out.
+func header(out string) []string {
+	return strings.Fields(strings.SplitN(out, "\n", 2)[0])
+}
+
+func TestStatusStandsBeforeStateWhereThePlatformSendsIt(t *testing.T) {
+	for _, path := range []string{"apps", "installers"} {
+		seen := map[string]any{"id": 7, "name": "shop", "state": "error", "status": "online",
+			"status_seen_at": time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339)}
+		unused := map[string]any{"id": 8, "name": "new", "state": "draft", "status": nil, "status_seen_at": nil}
+		h := newHarness(t, fakeAPI(t, map[string]any{
+			"/" + path: map[string]any{"items": []map[string]any{seen, unused}, "total": 2}, "/" + path + "/7": seen, "/" + path + "/8": unused}))
+		if code := h.run(path); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if columns := strings.Join(header(h.stdout.String()), " "); !strings.Contains(columns, " STATUS STATE ") {
+			t.Errorf("%s: columns %q", path, columns)
+		}
+		if !strings.Contains(h.stdout.String(), "online  error") {
+			t.Errorf("%s:\n%s", path, h.stdout)
+		}
+		h.stdout.Reset()
+		h.run(path, "show", "7")
+		for _, want := range []string{"Status:", "online", "Seen:", "3m ago", "State:", "error"} {
+			if !strings.Contains(h.stdout.String(), want) {
+				t.Errorf("%s show: missing %q in:\n%s", path, want, h.stdout)
+			}
+		}
+		h.stdout.Reset()
+		h.run(path, "show", "8")
+		if strings.Contains(h.stdout.String(), "Status:") || strings.Contains(h.stdout.String(), "Seen:") {
+			t.Errorf("%s show: what is not deployed has neither:\n%s", path, h.stdout)
+		}
+	}
+}
+
+func TestAnOlderPlatformShowsNoStatus(t *testing.T) {
+	h := newHarness(t, fakeAPI(t, map[string]any{"/apps": mixedApps, "/installers": mixedApps}))
+	for _, command := range []string{"apps", "installers"} {
+		h.stdout.Reset()
+		if code := h.run(command); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if strings.Contains(h.stdout.String(), "STATUS") || !strings.Contains(h.stdout.String(), "STATE") {
+			t.Errorf("%s:\n%s", command, h.stdout)
+		}
 	}
 }
 

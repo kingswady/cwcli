@@ -124,6 +124,10 @@ as the dashboard's Check status does (one check a backup every 20 seconds). A sc
 
 A run that failed but will be retried automatically shows as `retrying`, not `error`: it has not failed yet.
 
+STATUS says whether an app or installer runs, as last seen on its server (`online`, `off`, `asleep` or `standby`
+when off on purpose, `unknown` when it was not seen for 30 minutes); STATE says where its runs left it: `deploy`
+also when its last update failed and changed nothing, which `cw runs list` shows.
+
 ## Restore points
 
 ```bash

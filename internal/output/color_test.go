@@ -115,6 +115,11 @@ func TestTheMessageTintResumesAfterTheStatus(t *testing.T) {
 func TestNewColumnsAreColouredByTheirMeaning(t *testing.T) {
 	cases := []struct{ key, text, color string }{
 		{"state", "retrying", Yellow},
+		{"status", "online", Green},
+		{"status", "off", Red},
+		{"status", "unknown", Yellow},
+		{"status", "asleep", Dim},
+		{"status", "standby", Dim},
 		{"public_check", "passed", Green},
 		{"public_check", "failed (http_502)", Red},
 		{"public_check", "not checked (app_stopped)", Dim},

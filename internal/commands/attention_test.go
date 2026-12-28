@@ -44,6 +44,25 @@ func TestAttentionPrintsEachRuleAndExitsThree(t *testing.T) {
 	}
 }
 
+func TestAttentionSaysWhetherAnAppInErrorStillRuns(t *testing.T) {
+	section := func(app map[string]any) map[string]any {
+		return map[string]any{"sections": []map[string]any{{"rule": "apps_error", "severity": "danger",
+			"label": "App(s) in error state", "kind": "app", "count": 1, "items": []map[string]any{app}}}, "total": 1}
+	}
+	h := newHarness(t, fakeAPI(t, map[string]any{"/attention": section(map[string]any{
+		"id": 7, "name": "shop", "state": "error", "status": "online"})}))
+	h.run("attention")
+	if out := h.stdout.String(); !strings.Contains(out, "STATUS  STATE") || !strings.Contains(out, "online  error") {
+		t.Errorf("stdout:\n%s", out)
+	}
+	old := newHarness(t, fakeAPI(t, map[string]any{"/attention": section(map[string]any{
+		"id": 7, "name": "shop", "state": "error"})}))
+	old.run("attention")
+	if strings.Contains(old.stdout.String(), "STATUS") {
+		t.Errorf("an older platform sends none:\n%s", old.stdout)
+	}
+}
+
 func TestNothingNeedsAttentionExitsZero(t *testing.T) {
 	h := newHarness(t, fakeAPI(t, map[string]any{"/attention": map[string]any{"sections": []any{}, "total": 0}}))
 	if code := h.run("attention"); code != 0 {

@@ -31,7 +31,7 @@ type attentionSection struct {
 var attentionColumns = map[string][]field{
 	"app": {
 		{key: "id", title: "ID"}, {key: "name", title: "APP"}, projectField, {key: "environment_type", title: "ENV"},
-		{key: "state", title: "STATE"}, {key: "backup_health", title: "BACKUPS"},
+		statusField, {key: "state", title: "STATE"}, {key: "backup_health", title: "BACKUPS"},
 		{key: "last_backup_at", title: "LAST BACKUP", format: output.Ago}, {key: "server", title: "SERVER"},
 		namespaceField,
 	},
