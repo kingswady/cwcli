@@ -314,13 +314,13 @@ The key is `--key`, else the path in `CW_SERVER_SSH_<server id>` (the id `cw ser
 ### When the platform does not answer
 
 A certificate is signed per sign-in, so there is none to be had while the platform is down. For that time you can
-link your key to a server (My Settings → SSH Keys): the server then takes the key itself, until
-you remove it or the end you chose while linking has come.
+link your key to a server (My Settings → SSH Keys): the server then takes the key itself, for root only, until
+you remove it or the end you chose while linking has come. Whoever may ask for root there may link one.
 
 | The platform                                                                   | What `cw servers ssh` does                                                |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
 | signs a certificate                                                            | signs in with it                                                          |
-| does not answer: no connection, silent for 15 seconds, or a page not its API's | says so and signs in with a certificate it kept, else with the linked key |
+| does not answer: no connection, silent for 15 seconds, or a page not its API's | signs in with a certificate it kept, else (`-u root`) with the linked key |
 | breaks down over the request (HTTP 500)                                        | the same                                                                  |
 | refuses                                                                        | stops; the linked key is not tried                                        |
 
@@ -329,7 +329,7 @@ a server is new on it: "your key is linked to web-1". So after linking, sign in 
 latest when the certificate it keeps has run out, or at once with `-u root --reason "linked my key"`, which always
 asks for a new one. Without the platform, a server is found by its id or name in that list (one that is not linked
 by its id only, while cw keeps a certificate for it), and its host key is checked against the one the platform
-gave. `-u root` needs a key linked for root, and `--reason` reaches nobody.
+gave. Without `-u root` cw does not use the linked key and says to add it; `--reason` reaches nobody.
 
 When the key you sign in with could be linked to the server, cw asks once whether to open the page for it, and
 again when the link is about to end. Without an answer within 10 seconds it signs in as before. It does not ask in

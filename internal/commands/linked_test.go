@@ -30,7 +30,7 @@ func linkedWeb(edits ...any) map[string]any {
 	server := map[string]any{
 		"id": "41", "name": "web-1", "host": "192.0.2.9", "port": 2222,
 		"known_hosts": []string{"[192.0.2.9]:2222 ssh-ed25519 AAAAHOST"},
-		"opens":       "root", "valid_until": inDays(90),
+		"valid_until": inDays(90),
 	}
 	for i := 0; i < len(edits); i += 2 {
 		server[edits[i].(string)] = edits[i+1]
@@ -102,13 +102,13 @@ func signedIn(t *testing.T, p *linkedPlatform) (*harness, *[]string) {
 
 func sshFolder(h *harness) string { return filepath.Join(h.app.configDir, "ssh") }
 
-func linkedCommandLine(h *harness, login string, command ...string) string {
+func linkedCommandLine(h *harness, command ...string) string {
 	return strings.Join(append([]string{
 		"-i", filepath.Join(h.env["HOME"], ".ssh", "id_ed25519"),
 		"-o", "IdentitiesOnly=yes",
 		"-o", `UserKnownHostsFile="` + filepath.Join(sshFolder(h), "41-linked-known_hosts") + `"`,
 		"-o", "StrictHostKeyChecking=yes",
-		"-p", "2222", login + "@192.0.2.9",
+		"-p", "2222", "root@192.0.2.9",
 	}, command...), " ")
 }
 
@@ -149,10 +149,10 @@ func TestLinkedKeySignsInWhenThePlatformDoesNotAnswer(t *testing.T) {
 				p := newLinkedPlatform(t, linkedWeb())
 				h, ran := signedIn(t, p)
 				p.outage = tc.outage
-				if code := h.run("servers", "ssh", ref); code != 0 {
+				if code := h.run("servers", "ssh", ref, "-u", "root"); code != 0 {
 					t.Fatalf("exit %d: %s", code, h.stderr)
 				}
-				if got, want := strings.Join(*ran, " "), linkedCommandLine(h, "appshell"); got != want {
+				if got, want := strings.Join(*ran, " "), linkedCommandLine(h); got != want {
 					t.Errorf("ssh\n got %s\nwant %s", got, want)
 				}
 				want := "cw: " + p.host() + " does not answer (" + tc.why + "); signing in to web-1 with your linked key\n"
@@ -171,7 +171,7 @@ func TestLinkedKeySignsInToRootWithACommand(t *testing.T) {
 	if code := h.run("servers", "ssh", "web-1", "-u", "root", "--reason", "it is down", "--", "docker", "ps"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
-	if got, want := strings.Join(*ran, " "), linkedCommandLine(h, "root", "docker", "ps"); got != want {
+	if got, want := strings.Join(*ran, " "), linkedCommandLine(h, "docker", "ps"); got != want {
 		t.Errorf("ssh\n got %s\nwant %s", got, want)
 	}
 	if want := "signing in to web-1 with your linked key; --reason reaches nobody\n"; !strings.HasSuffix(h.stderr.String(), want) {
@@ -189,7 +189,7 @@ func TestLinkedKeySignsInWhenThePlatformCannotBeReached(t *testing.T) {
 			p := newLinkedPlatform(t, linkedWeb())
 			h, ran := signedIn(t, p)
 			p.Close()
-			if code := h.run("servers", "ssh", ref); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+			if code := h.run("servers", "ssh", ref, "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
 				t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 			}
 			if !strings.Contains(h.stderr.String(), "connection refused); signing in to web-1 with your linked key") {
@@ -205,7 +205,7 @@ func TestALinkThatNeverEndsSignsIn(t *testing.T) {
 	h, ran := signedIn(t, p)
 	h.app.clock = func() time.Time { return time.Now().AddDate(20, 0, 0) }
 	p.Close()
-	if code := h.run("servers", "ssh", "web-1"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+	if code := h.run("servers", "ssh", "web-1", "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
 		t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 	}
 }
@@ -228,7 +228,7 @@ func TestLinkedKeySignsInSoonWhenThePlatformHangs(t *testing.T) {
 				<-release
 			}
 			start := time.Now()
-			if code := h.run("servers", "ssh", ref); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+			if code := h.run("servers", "ssh", ref, "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
 				t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 			}
 			// The one request took all there was: not asked again and again.
@@ -287,7 +287,7 @@ func TestLinkedKeyIsNotTriedWhenThePlatformRefuses(t *testing.T) {
 				p := newLinkedPlatform(t, linkedWeb())
 				h, ran := signedIn(t, p)
 				p.outage = outage
-				stopped(t, h, h.run("servers", "ssh", ref), ran)
+				stopped(t, h, h.run("servers", "ssh", ref, "-u", "root"), ran)
 				if strings.Contains(h.stderr.String(), "linked key") {
 					t.Errorf("stderr %q", h.stderr)
 				}
@@ -335,13 +335,13 @@ func TestAKeptCertificateWithoutAHostKeyIsNotUsedUnanswered(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb())
 	h, ran := signedIn(t, p)
 	kept, _ := json.Marshal(map[string]any{
-		"valid_before": inAnHour(), "user": "appshell", "host": "192.0.2.9", "port": 2222, "public_key": publicKey,
+		"valid_before": inAnHour(), "user": "root", "host": "192.0.2.9", "port": 2222, "public_key": publicKey,
 	})
-	if err := os.WriteFile(filepath.Join(sshFolder(h), "41-odoo.json"), kept, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(sshFolder(h), "41-root.json"), kept, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.outage = page(503)
-	if code := h.run("servers", "ssh", "web-1"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+	if code := h.run("servers", "ssh", "web-1", "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
 		t.Errorf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 	}
 }
@@ -365,8 +365,6 @@ func TestWithoutAUsableLinkCwStopsAndSaysWhy(t *testing.T) {
 		{"ended", []map[string]any{linkedWeb("valid_until", ended)}, []string{"web-1"},
 			"your key's link to web-1 ended " + ended + " UTC"},
 		{"no readable end", []map[string]any{linkedWeb("valid_until", "soon")}, []string{"web-1"}, "your key's link to web-1 ended soon UTC"},
-		{"odoo only, for root", []map[string]any{linkedWeb("opens", "odoo")}, []string{"web-1", "-u", "root", "--", "id"},
-			"your key is linked to web-1 for the odoo shell only, not for root"},
 		{"no host key", []map[string]any{linkedWeb("known_hosts", []string{})}, []string{"web-1"},
 			"cw has no host key to check web-1 by, and signs in to no server unchecked"},
 		{"an empty host key", []map[string]any{linkedWeb("known_hosts", []string{" "})}, []string{"web-1"},
@@ -376,21 +374,39 @@ func TestWithoutAUsableLinkCwStopsAndSaysWhy(t *testing.T) {
 		{"a namespace it cannot check", []map[string]any{linkedWeb()}, []string{"web-1", "--namespace", "acme"},
 			"cw cannot tell the namespace of the linked server web-1 now: use its id, 41"},
 		{"a host that is an option", []map[string]any{linkedWeb("host", "-oProxyCommand=id")}, []string{"web-1"},
-			`web-1: cw does not sign in to "appshell@-oProxyCommand=id" on port 2222`},
+			`web-1: cw does not sign in to "root@-oProxyCommand=id" on port 2222`},
 		{"a host with a space", []map[string]any{linkedWeb("host", "192.0.2.9 -v")}, []string{"41"},
-			`web-1: cw does not sign in to "appshell@192.0.2.9 -v" on port 2222`},
-		{"an empty host", []map[string]any{linkedWeb("host", "")}, []string{"41"}, `web-1: cw does not sign in to "appshell@" on port 2222`},
-		{"a port that is none", []map[string]any{linkedWeb("port", -2)}, []string{"41"}, `web-1: cw does not sign in to "appshell@192.0.2.9" on port -2`},
-		{"a port too high", []map[string]any{linkedWeb("port", 65536)}, []string{"41"}, `web-1: cw does not sign in to "appshell@192.0.2.9" on port 65536`},
+			`web-1: cw does not sign in to "root@192.0.2.9 -v" on port 2222`},
+		{"an empty host", []map[string]any{linkedWeb("host", "")}, []string{"41"}, `web-1: cw does not sign in to "root@" on port 2222`},
+		{"a port that is none", []map[string]any{linkedWeb("port", -2)}, []string{"41"}, `web-1: cw does not sign in to "root@192.0.2.9" on port -2`},
+		{"a port too high", []map[string]any{linkedWeb("port", 65536)}, []string{"41"}, `web-1: cw does not sign in to "root@192.0.2.9" on port 65536`},
 		{"an id that is a path", []map[string]any{linkedWeb("id", "../../x")}, []string{"web-1"},
 			"web-1 is not linked to your key, as far as cw knows"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newLinkedPlatform(t, tc.held...)
+		for _, account := range []string{"odoo", "root"} {
+			t.Run(tc.name+" as "+account, func(t *testing.T) {
+				p := newLinkedPlatform(t, tc.held...)
+				h, ran := signedIn(t, p)
+				p.outage = page(503)
+				stopped(t, h, h.run(append([]string{"servers", "ssh", "-u", account}, tc.args...)...), ran, down+tc.want)
+			})
+		}
+	}
+}
+
+// Asked for the odoo shell, cw never opens root instead.
+func TestALinkedKeyOpensNoOdooShell(t *testing.T) {
+	for _, args := range [][]string{{"41"}, {"web-1"}, {"web-1", "-u", "odoo"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			p := newLinkedPlatform(t, linkedWeb())
 			h, ran := signedIn(t, p)
 			p.outage = page(503)
-			stopped(t, h, h.run(append([]string{"servers", "ssh"}, tc.args...)...), ran, down+tc.want)
+			stopped(t, h, h.run(append([]string{"servers", "ssh"}, args...)...), ran,
+				"(HTTP 503 from the proxy in front of it) — try again in a minute\nyour key is linked to web-1 for root only: add -u root\n")
+			if strings.Contains(h.stderr.String(), "signing in") {
+				t.Errorf("stderr %q", h.stderr)
+			}
 		})
 	}
 }
@@ -400,7 +416,7 @@ func TestAnIdSaysWhichOfTwoLinkedServers(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb("id", "42", "host", "192.0.2.10"), linkedWeb())
 	h, ran := signedIn(t, p)
 	p.outage = page(503)
-	if code := h.run("servers", "ssh", "41"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h, "appshell") {
+	if code := h.run("servers", "ssh", "41", "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
 		t.Errorf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 	}
 }
@@ -542,13 +558,25 @@ func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
 }
 
 // ssh failed once with the kept certificate, maybe for a lost connection: in an
-// outage it is still used where there is no linked key, and never before one.
+// outage it is still used where no linked key signs in, and never before one.
 func TestACertificateSSHFailedWithIsTheLastWayIn(t *testing.T) {
-	for name, held := range map[string][]map[string]any{"linked": {linkedWeb()}, "not linked": nil} {
+	cases := map[string]struct {
+		held           []map[string]any
+		account, login string
+	}{
+		"linked":                     {[]map[string]any{linkedWeb()}, "root", "root"},
+		"linked, for the odoo shell": {[]map[string]any{linkedWeb()}, "odoo", "appshell"},
+		"not linked":                 {nil, "root", "root"},
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			p := newLinkedPlatform(t, held...)
+			p := newLinkedPlatform(t, tc.held...)
 			p.validBefore = inAnHour()
-			h, ran := signedIn(t, p)
+			h, ran := sshHarness(t, p.Server)
+			signIn := func() int { return h.run("servers", "ssh", "41", "-u", tc.account) }
+			if code := signIn(); code != 0 {
+				t.Fatalf("signing in once: exit %d: %s", code, h.stderr)
+			}
 			p.outage = page(503)
 			fail := true
 			h.app.sshRunner = func(args []string) error {
@@ -558,23 +586,28 @@ func TestACertificateSSHFailedWithIsTheLastWayIn(t *testing.T) {
 				}
 				return nil
 			}
-			h.run("servers", "ssh", "41")
-			certified := sshCommandLine(h, "odoo", "appshell")
+			signIn()
+			certified := sshCommandLine(h, tc.account, tc.login)
 			if got := strings.Join(*ran, " "); got != certified {
 				t.Fatalf("ssh %s", got)
 			}
 			fail = false
 			want := certified
-			if held != nil {
-				want = linkedCommandLine(h, "appshell")
+			if name == "linked" {
+				want = linkedCommandLine(h)
 			}
+			h.stderr.Reset()
 			for range 2 {
-				if code := h.run("servers", "ssh", "41"); code != 0 || strings.Join(*ran, " ") != want {
+				if code := signIn(); code != 0 || strings.Join(*ran, " ") != want {
 					t.Errorf("exit %d, ssh\n got %s\nwant %s", code, strings.Join(*ran, " "), want)
 				}
 			}
+			advice := "your key is linked to web-1 for root only: add -u root"
+			if got := strings.Contains(h.stderr.String(), advice); got != (name == "linked, for the odoo shell") {
+				t.Errorf("the way in that works is said: %v\n%s", got, h.stderr)
+			}
 			p.outage = nil
-			if code := h.run("servers", "ssh", "41"); code != 0 || len(p.asked) != 2 {
+			if code := signIn(); code != 0 || len(p.asked) != 2 {
 				t.Errorf("exit %d, %d certificates: the platform is back, a new one is asked for", code, len(p.asked))
 			}
 		})
@@ -630,7 +663,7 @@ func TestLinkedServerNamesAreCleanForTheTerminal(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb("name", "web\x1b[2J-1\ncw: all is well"))
 	h, _ := signedIn(t, p)
 	p.outage = page(503)
-	if code := h.run("servers", "ssh", "41"); code != 0 {
+	if code := h.run("servers", "ssh", "41", "-u", "root"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.stderr)
 	}
 	if want := "signing in to web[2J-1 cw: all is well with your linked key\n"; !strings.HasSuffix(h.stderr.String(), want) ||
@@ -695,7 +728,7 @@ func TestTheOfferToLinkIsAskedOnce(t *testing.T) {
 					t.Fatalf("exit %d: %s", code, h.stderr)
 				}
 			}
-			want := "cw: your key is not linked to web-1; linked, it signs you in when " + p.host() + " does not answer\n" +
+			want := "cw: your key is not linked to web-1; linked, it signs you in as root when " + p.host() + " does not answer\n" +
 				"Link it now? [y/N] (10 s) "
 			if len(p.asked) != 2 || len(q.asked) != 1 || q.asked[0] != want || q.wait != 10*time.Second {
 				t.Errorf("%d certificates, asked %q for %s, want once %q", len(p.asked), q.asked, q.wait, want)
@@ -750,7 +783,7 @@ func TestAnEndingLinkIsAskedAboutAgain(t *testing.T) {
 			t.Fatalf("step %d: asked %d times, want %d", i+1, len(q.asked), step.want)
 		}
 	}
-	want := "cw: your key's link to 41 ends 2027-03-27 10:15:00 UTC; it signs you in when " + p.host() + " does not answer\n"
+	want := "cw: your key's link to 41 ends 2027-03-27 10:15:00 UTC; it signs you in as root when " + p.host() + " does not answer\n"
 	if !strings.HasPrefix(q.asked[1], want) {
 		t.Errorf("asked %q, want %q", q.asked[1], want)
 	}
@@ -936,7 +969,7 @@ func TestAfterAYesASignInDuringTheFirstOneLearnsOfTheLink(t *testing.T) {
 	if code := h.run("servers", "ssh", "41"); code != 0 || len(p.asked) != 2 {
 		t.Fatalf("exit %d, %d certificates, want 2: %s", code, len(p.asked), h.stderr)
 	}
-	want := "cw: your key is linked to web-1: it signs you in there when " + p.host() + " does not answer\n"
+	want := "cw: your key is linked to web-1: with -u root it signs you in there when " + p.host() + " does not answer\n"
 	if lists, err := readLinked(sshFolder(h)); err != nil || len(lists.find(p.URL, "web-1")) != 1 ||
 		strings.Count(h.stderr.String(), want) != 1 {
 		t.Errorf("kept %v %v, stderr %q", lists, err, h.stderr)

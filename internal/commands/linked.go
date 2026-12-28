@@ -22,9 +22,10 @@ import (
 )
 
 // A linked key is a person's own SSH key that the platform put on a server:
-// the way in while the platform does not answer, and only then. Every certificate's answer says which servers hold the key it was
-// asked with (linked_servers) and whether this one could (link). The
-// platform's side, in deployment_workflow: docs/specs/linked-keys.md.
+// the way in as root while the platform does not answer, and only then. Every
+// certificate's answer says which servers hold the key it was asked with
+// (linked_servers) and whether this one could (link). The platform's side, in
+// deployment_workflow: docs/specs/linked-keys.md.
 
 const (
 	linkedFile      = "linked-servers.json"
@@ -43,8 +44,6 @@ type linkedServer struct {
 	Host       string      `json:"host"`
 	Port       json.Number `json:"port"`
 	KnownHosts []string    `json:"known_hosts"`
-	// Opens is odoo or root; root opens the odoo shell too.
-	Opens string `json:"opens"`
 	// ValidUntil is in 2100 for a link that never ends.
 	ValidUntil string `json:"valid_until"`
 	// Token marks the API token whose answer named it: an answer names the
@@ -125,7 +124,7 @@ func (a *App) keepLinked(c *platform.Client, login sshLogin, servers *[]linkedSe
 		return
 	}
 	if len(learned) > 0 {
-		fmt.Fprintf(a.stderr, "cw: your key is linked to %s: it signs you in there when %s does not answer\n",
+		fmt.Fprintf(a.stderr, "cw: your key is linked to %s: with -u root it signs you in there when %s does not answer\n",
 			strings.Join(learned, ", "), hostOf(c.Base))
 	}
 }
@@ -228,7 +227,7 @@ func noWayIn(silence error, format string, args ...any) error {
 }
 
 // signInUnanswered signs in while the platform does not answer: with a
-// certificate kept from before while it is valid, else with the linked key.
+// certificate kept from before while it is valid, else as root with the linked key.
 func (a *App) signInUnanswered(c *platform.Client, server sshServer, login sshLogin, silence error) error {
 	lists, readErr := readLinked(login.dir)
 	name := server.typed
@@ -255,11 +254,12 @@ func (a *App) signInUnanswered(c *platform.Client, server sshServer, login sshLo
 	linked, err := a.usableLink(c.Base, server, login, lists, readErr, name)
 	if err != nil {
 		if valid {
+			fmt.Fprintf(a.stderr, "cw: %v\n", err)
 			return certified(kept) // ssh failed with it once: it may have been the connection
 		}
 		return noWayIn(silence, "%v", err)
 	}
-	args, err := linkedArgs(login, server.account, linked)
+	args, err := linkedArgs(login, linked)
 	if err != nil {
 		return err
 	}
@@ -288,24 +288,21 @@ func (a *App) linkedRefusal(server linkedServer, account string) error {
 	switch {
 	case !a.clock().Before(validUntil(server.ValidUntil)):
 		return fmt.Errorf("your key's link to %s ended %s UTC", name, plainLine(server.ValidUntil))
-	case account == rootAccount && server.Opens != rootAccount:
-		return fmt.Errorf("your key is linked to %s for the odoo shell only, not for root", name)
 	case len(hostKeys(server.KnownHosts)) == 0:
 		return fmt.Errorf("cw has no host key to check %s by, and signs in to no server unchecked", name)
 	}
-	if err := checkTarget(linkedLogins[account], server.Host, server.Port); err != nil {
+	if err := checkTarget(rootAccount, server.Host, server.Port); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
+	}
+	if account != rootAccount {
+		return fmt.Errorf("your key is linked to %s for root only: add -u root", name)
 	}
 	return nil
 }
 
-// linkedLogins are the logins a linked key signs in to, by account: root's own,
-// or the one whose key line forces the odoo shell.
-var linkedLogins = map[string]string{odooAccount: "appshell", rootAccount: "root"}
-
-// linkedArgs is ssh's command line for the key alone, the host key checked
-// against the platform's pin, which it writes for ssh to read.
-func linkedArgs(login sshLogin, account string, server linkedServer) ([]string, error) {
+// linkedArgs is ssh's command line for the key alone, as root, the host key
+// checked against the platform's pin, which it writes for ssh to read.
+func linkedArgs(login sshLogin, server linkedServer) ([]string, error) {
 	pinned := keptPath(login.dir, server.ID.String()+"-linked", "-known_hosts")
 	if err := os.WriteFile(pinned, []byte(strings.Join(hostKeys(server.KnownHosts), "\n")+"\n"), 0o600); err != nil {
 		return nil, err
@@ -316,7 +313,7 @@ func linkedArgs(login sshLogin, account string, server linkedServer) ([]string, 
 		"-o", "UserKnownHostsFile=" + optionPath(pinned),
 		"-o", "StrictHostKeyChecking=yes",
 	}
-	return append(args, sshTarget(linkedLogins[account], server.Host, server.Port, login.command)...), nil
+	return append(args, sshTarget(rootAccount, server.Host, server.Port, login.command)...), nil
 }
 
 // hostKeys is the known_hosts lines that hold something.
@@ -379,9 +376,9 @@ func (a *App) offerLink(c *platform.Client, server sshServer, login sshLogin, li
 // askToLink asks, and on yes opens the page; asked is false when it could not ask now.
 func (a *App) askToLink(c *platform.Client, server sshServer, link *linkOffer) (asked, linking bool) {
 	host := hostOf(c.Base)
-	about := fmt.Sprintf("cw: your key is not linked to %s; linked, it signs you in when %s does not answer\n", server.typed, host)
+	about := fmt.Sprintf("cw: your key is not linked to %s; linked, it signs you in as root when %s does not answer\n", server.typed, host)
 	if link.Ends != "" {
-		about = fmt.Sprintf("cw: your key's link to %s ends %s UTC; it signs you in when %s does not answer\n",
+		about = fmt.Sprintf("cw: your key's link to %s ends %s UTC; it signs you in as root when %s does not answer\n",
 			server.typed, plainLine(link.Ends), host)
 	}
 	address, err := onPlatform(c.Base, link.URL)

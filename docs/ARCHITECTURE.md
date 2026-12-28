@@ -89,7 +89,7 @@ cmd/cw                    entry point: builds commands.App with the version, run
   ssh` and `cw apps ssh` (`appshell.go`). `commands/linked.go` is `cw servers ssh` without the platform:
   `platform.NoAnswer` alone decides that it is silent (a refusal in the API's JSON never is, its own
   `internal_error` is), known after
-  `signInPatience`; then a kept certificate or the linked key signs in, the host key always checked
+  `signInPatience`; then a kept certificate signs in, or as root the linked key, the host key always checked
   (`linkedArgs`). `ssh/linked-servers.json` holds the platform's last `linked_servers` per platform and key
   (and per token, by a mark of it: an answer names the servers of its token's namespaces only),
   `ssh/link-answers.json` what was asked. The question waits in `question_unix.go`, with poll and in the

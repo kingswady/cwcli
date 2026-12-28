@@ -149,10 +149,10 @@ func (a *App) ssh(args []string) error {
 			"A key without its .pub has its public key read by ssh-keygen -y (an encrypted key asks for its\n"+
 			"passphrase).\n\n"+
 			"When the platform does not answer, cw signs in with the certificate it kept while that is valid,\n"+
-			"else with the key itself where it is linked to the server (My Settings → SSH Keys). cw learns which\n"+
-			"servers those are each time it asks for a new certificate, and offers once to link a server that is\n"+
-			"not. It then finds a linked server by its id or name, any other by its id. When the platform\n"+
-			"refuses, cw stops.\n\n"+
+			"else, with -u root only, with the key itself where it is linked to the server (My Settings → SSH\n"+
+			"Keys). cw learns which servers those are each time it asks for a new certificate, and offers once\n"+
+			"to link a server that is not. It then finds a linked server by its id or name, any other by its\n"+
+			"id. When the platform refuses, cw stops.\n\n"+
 			"The key is --key, else the path in "+keyVariable+"_<server id> (the id cw servers lists, as in\n"+
 			keyVariable+"_srv_7k2m9xq4pzta, or in capitals), else the path in "+keyVariable+".\n\nFlags:\n")
 		fs.PrintDefaults()
