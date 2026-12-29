@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,12 @@ type whoamiData struct {
 		Code  string `json:"code"`
 		Level string `json:"level"`
 	} `json:"namespaces"`
+	// Computers are the caller's computers cw may sign in from (computer.go);
+	// nil from a platform before them.
+	Computers *struct {
+		Approved   []string `json:"approved"`
+		ApproveURL string   `json:"approve_url"`
+	} `json:"computers"`
 }
 
 func (a *App) login(args []string) error {
@@ -70,11 +77,17 @@ func (a *App) login(args []string) error {
 
 // checkToken asks /whoami; a token without that function is still a valid token.
 func checkToken(c *platform.Client) (*whoamiData, error) {
-	raw, err := c.Get("/whoami", nil)
+	me, err := identity(context.Background(), c)
 	var refused *platform.APIError
 	if errors.As(err, &refused) && refused.Code == "function_not_allowed" {
 		return nil, nil
 	}
+	return me, err
+}
+
+// identity is who the token acts as, from /whoami.
+func identity(ctx context.Context, c *platform.Client) (*whoamiData, error) {
+	raw, err := c.GetContext(ctx, "/whoami", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +119,10 @@ func (a *App) logout(args []string) error {
 	if err != nil {
 		return err
 	}
+	hadKey, err := a.forgetOwnKey(base)
+	if err != nil {
+		return err
+	}
 	if err := a.secrets.Delete(base); err != nil {
 		return err
 	}
@@ -115,6 +132,9 @@ func (a *App) logout(args []string) error {
 		return err
 	}
 	fmt.Fprintf(a.stdout, "Logged out of %s. Revoke the token in My Settings → API Tokens if it may have leaked.\n", base)
+	if hadKey {
+		fmt.Fprintln(a.stdout, "cw's key on this computer is deleted: remove the computer in My Settings → SSH Keys too.")
+	}
 	return nil
 }
 

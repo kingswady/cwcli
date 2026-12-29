@@ -67,8 +67,10 @@ type App struct {
 	askLine func(question string, wait time.Duration) (line string, asked bool)
 	// openBrowser opens an address with the system's opener.
 	openBrowser func(address string) error
-	// keygenRunner, when set, derives a public key instead of ssh-keygen (tests).
-	keygenRunner func(key string) (string, error)
+	// keygenRunner, when set, runs instead of ssh-keygen (tests).
+	keygenRunner func(args ...string) (string, error)
+	// hostname is this computer's name, as an approval shows it.
+	hostname func() (string, error)
 }
 
 // New is cw as the terminal runs it: this machine's config, keychain and streams.
@@ -104,6 +106,7 @@ func New(version string) *App {
 		clock:        time.Now,
 		askLine:      lineAsker(int(os.Stdin.Fd()), os.Stderr),
 		openBrowser:  openBrowser,
+		hostname:     os.Hostname,
 	}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		a.readSecret = func(prompt string) (string, error) { return readHidden(fd, a.stderr, prompt) }
@@ -404,8 +407,10 @@ Names
   (runs --state is the runs').
 
 Environment
-  CW_URL     Platform URL (default `+config.DefaultURL+`)
-  CW_TOKEN   API token; overrides the saved one (for CI)
+  CW_URL         Platform URL (default `+config.DefaultURL+`)
+  CW_TOKEN       API token; overrides the saved one (for CI)
+  CW_SERVER_SSH  Path of your own SSH key, linked to your servers: cw servers ssh -u root reads it
+                 when the platform does not answer (CW_SERVER_SSH_<server id>: one server's key)
 
 Run "cw <command> --help" for a command's own flags.
 `)

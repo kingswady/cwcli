@@ -2,7 +2,6 @@ package commands
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"time"
 )
 
+// publicKey is the person's own key, linked to a server; cw's is ownPublic.
 const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOj6hLbTx3Z2c5Y4lD0Wv6f2tY0VQ7xS3hJmZpZQx1aB me@laptop"
 
 // certificateAnswer is the platform's answer for account: odoo signs in to appshell, root to root.
@@ -58,7 +58,7 @@ func sshPlatformAnswering(t *testing.T, asked *[]string, answer func(user string
 			return
 		}
 		var body map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["public_key"] != publicKey {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["public_key"] != ownPublic {
 			t.Errorf("body %v %v", body, err)
 		}
 		user := body["user"]
@@ -90,6 +90,8 @@ func sshHarness(t *testing.T, server *httptest.Server) (*harness, *[]string) {
 		t.Fatal(err)
 	}
 	h.env["CW_SERVER_SSH"] = filepath.Join(home, ".ssh", "id_ed25519")
+	h.keygen = &testKeygen{}
+	h.app.keygenRunner = h.keygen.run
 	var ran []string
 	h.app.sshRunner = func(args []string) error {
 		ran = args
@@ -122,7 +124,7 @@ func checkKeptFiles(t *testing.T, dir, kept, login string) {
 func sshCommandLine(h *harness, account, login string, command ...string) string {
 	dir := filepath.Join(h.app.configDir, "ssh")
 	return strings.Join(append([]string{
-		"-i", filepath.Join(h.env["HOME"], ".ssh", "id_ed25519"),
+		"-i", ownKeyFile(h),
 		"-o", `CertificateFile="` + filepath.Join(dir, "41-"+account+"-cert.pub") + `"`,
 		"-o", "IdentitiesOnly=yes",
 		"-o", `UserKnownHostsFile="` + filepath.Join(dir, "41-"+account+"-known_hosts") + `"`,
@@ -376,17 +378,17 @@ func sshRefusing(t *testing.T, status int, code, message string) *httptest.Serve
 	return server
 }
 
-// A 403 does not say which of the account's conditions failed: cw names them,
-// for the account asked, on a line after the platform's words.
+// A 403 for a computer the platform knows does not say what was missing: cw
+// names it, for the account asked, on a line after the platform's words.
 func TestSSHSaysWhatTheAccountTakesWhenRefused(t *testing.T) {
 	cases := map[string]string{
-		"odoo": "the odoo shell takes terminal access to the server; your key must also be in My Settings → SSH Keys",
-		"root": "root on a server is for operators and the Admins of the namespace that owns its cloud provider account; " +
-			"your key must also be in My Settings → SSH Keys",
+		"odoo": "the odoo shell takes terminal access to the server",
+		"root": "root on a server is for operators and the Admins of the namespace that owns its cloud provider account",
 	}
 	for account, hint := range cases {
 		t.Run(account, func(t *testing.T) {
-			h, ran := sshHarness(t, sshRefusing(t, http.StatusForbidden, "access_denied", "Access denied"))
+			server := sshRefusing(t, http.StatusForbidden, "access_denied", "Access denied")
+			h, ran := sshHarness(t, knowing(server, map[string]any{"approved": []string{fingerprint(ownPublic)}}))
 			if code := h.run("servers", "ssh", "41", "-u", account); code != 1 || *ran != nil {
 				t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 			}
@@ -420,31 +422,6 @@ func TestSSHAsksAgainOnceTheCertificateRunsOut(t *testing.T) {
 	}
 	if len(asked) != 2 {
 		t.Errorf("%d requests: a certificate within a minute of its end is asked for again", len(asked))
-	}
-}
-
-// A private key without its .pub (copied over, from a password manager, in CI)
-// has its public line read by ssh-keygen -y.
-func TestSSHDerivesThePublicKeyWhenThePubIsMissing(t *testing.T) {
-	var asked []string
-	h, ran := sshHarness(t, sshPlatform(t, inAnHour(), &asked))
-	key := filepath.Join(h.env["HOME"], ".ssh", "mykey")
-	if err := os.WriteFile(key, []byte("PRIVATE"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var derived []string
-	h.app.keygenRunner = func(path string) (string, error) {
-		derived = append(derived, path)
-		return publicKey, nil
-	}
-	if code := h.run("servers", "ssh", "41", "--key", key); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.stderr)
-	}
-	if len(derived) != 1 || derived[0] != key || len(asked) != 1 || (*ran)[1] != key {
-		t.Errorf("derived %v, %d certificates, ssh %v", derived, len(asked), *ran)
-	}
-	if !strings.Contains(h.stderr.String(), "no mykey.pub, so its public key came from ssh-keygen -y") {
-		t.Errorf("stderr %q", h.stderr)
 	}
 }
 
@@ -482,63 +459,12 @@ func TestSSHKeyIsNamedNeverGuessed(t *testing.T) {
 	}
 }
 
-func TestSSHSignsInWithTheServersOwnKey(t *testing.T) {
-	var asked []string
-	h, ran := sshHarness(t, sshPlatform(t, inAnHour(), &asked))
-	work := filepath.Join(h.env["HOME"], ".ssh", "work")
-	if err := os.WriteFile(work+".pub", []byte(publicKey+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	h.env["CW_SERVER_SSH_41"] = work
-	if code := h.run("servers", "ssh", "41"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.stderr)
-	}
-	if (*ran)[1] != work {
-		t.Errorf("ssh %v: the server's own key comes before CW_SERVER_SSH", *ran)
-	}
-}
-
-// Only when both ways fail does cw stop, and it names both, and what named the key.
-func TestSSHNamesBothWaysWhenNoPublicKeyCanBeHad(t *testing.T) {
-	for _, named := range []string{"--key", "CW_SERVER_SSH_41"} {
-		t.Run(named, func(t *testing.T) {
-			var asked []string
-			h, _ := sshHarness(t, sshPlatform(t, "", &asked))
-			key := filepath.Join(h.env["HOME"], ".ssh", "mykey")
-			h.app.keygenRunner = func(string) (string, error) { return "", errors.New("incorrect passphrase") }
-			args := []string{"servers", "ssh", "41"}
-			if named == "--key" {
-				args = append(args, "--key", key)
-			} else {
-				h.env[named] = key
-			}
-			if code := h.run(args...); code != 1 || len(asked) != 0 {
-				t.Fatalf("exit %d, %d requests", code, len(asked))
-			}
-			for _, want := range []string{named + ": no public key", "no mykey.pub", "ssh-keygen -y could not read the key (incorrect passphrase)"} {
-				if !strings.Contains(h.stderr.String(), want) {
-					t.Errorf("want %q in %q", want, h.stderr)
-				}
-			}
-		})
-	}
-}
-
-// A key in ~/.ssh is not taken unless a variable or --key names it.
-func TestSSHNeedsAKeyAndOneServer(t *testing.T) {
-	var asked []string
-	h, _ := sshHarness(t, sshPlatform(t, "", &asked))
-	delete(h.env, "CW_SERVER_SSH")
-	if err := os.WriteFile(filepath.Join(h.env["HOME"], ".ssh", "id_ed25519"), []byte("PRIVATE"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	want := "no SSH key named for 41: set CW_SERVER_SSH_41 (this server) or CW_SERVER_SSH (every server)"
-	if code := h.run("servers", "ssh", "41"); code != 1 || len(asked) != 0 || !strings.Contains(h.stderr.String(), want) {
-		t.Errorf("exit %d, %d requests: %s", code, len(asked), h.stderr)
-	}
-	h = newHarness(t, nil)
-	if code := h.run("ssh"); code != 2 {
-		t.Errorf("no server: exit %d", code)
+func TestSSHNeedsOneServer(t *testing.T) {
+	h, _ := sshHarness(t, nil)
+	for _, args := range [][]string{{"servers", "ssh"}, {"servers", "ssh", "web-1", "db-1"}} {
+		if code := h.run(args...); code != 2 || !strings.Contains(h.stderr.String(), "name one server") {
+			t.Errorf("%q: exit %d: %s", args, code, h.stderr)
+		}
 	}
 }
 

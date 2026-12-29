@@ -97,6 +97,7 @@ type harness struct {
 	stdout *bytes.Buffer
 	stderr *bytes.Buffer
 	env    map[string]string
+	keygen *testKeygen // sshHarness's
 }
 
 func newHarness(t *testing.T, server *httptest.Server) *harness {
@@ -122,6 +123,7 @@ func newHarness(t *testing.T, server *httptest.Server) *harness {
 		stdinIsTerminal:  func() bool { return false },
 		stderrIsTerminal: func() bool { return false },
 		clock:            time.Now,
+		hostname:         func() (string, error) { return "laptop.local", nil },
 	}
 	return h
 }

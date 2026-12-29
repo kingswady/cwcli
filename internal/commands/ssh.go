@@ -20,8 +20,8 @@ import (
 	"github.com/kingswady/cwcli/internal/platform"
 )
 
-// cw servers ssh signs in to a server with a certificate the platform signs for one of
-// the person's own registered keys: as odoo by default (the login appshell,
+// cw servers ssh signs in to a server with a certificate the platform signs for
+// cw's own key (computer.go): as odoo by default (the login appshell,
 // forced into the dashboard's server shell), as root with -u root. It lasts the
 // server's setting, is kept per server and account beside the server's pinned
 // host key in cw's own folder, and is asked for again once it runs out. The
@@ -38,9 +38,9 @@ var signInPatience = 15 * time.Second
 // sshFailed is ssh's own exit status: it could not sign in, or the connection broke.
 const sshFailed = 255
 
-// keyVariable names the private key cw servers ssh signs in with when --key is not
-// given: keyVariable_<server id> for one server, else keyVariable for every
-// server. cw never guesses a key: someone with several is signed in with the one they named.
+// keyVariable names the person's own key, linked to a server, for when the
+// platform does not answer and --key is not given: keyVariable_<server id> for
+// one server, else keyVariable for every server. cw never looks for a key.
 const keyVariable = "CW_SERVER_SSH"
 
 // The accounts -u asks for: odoo, the default, opens the server's shell only;
@@ -50,13 +50,11 @@ const (
 	rootAccount = "root"
 )
 
-// accessHints say what a certificate for each account takes. The platform
-// answers an unregistered key, no terminal access and root asked by someone
-// neither staff nor owner with the same 403, so cw names what could be missing.
+// accessHints say what a certificate for each account takes: the platform's
+// 403 does not.
 var accessHints = map[string]string{
-	odooAccount: "the odoo shell takes terminal access to the server; your key must also be in My Settings → SSH Keys",
-	rootAccount: "root on a server is for operators and the Admins of the namespace that owns its cloud provider account; " +
-		"your key must also be in My Settings → SSH Keys",
+	odooAccount: "the odoo shell takes terminal access to the server",
+	rootAccount: "root on a server is for operators and the Admins of the namespace that owns its cloud provider account",
 }
 
 // sshCertificate is the platform's answer, and what cw keeps of it.
@@ -75,10 +73,10 @@ type sshCertificate struct {
 	Mode   string    `json:"mode,omitempty"`
 	App    string    `json:"app,omitempty"`
 	Server recordRef `json:"server,omitempty"`
-	// PublicKey is the key it was signed for, so another --key asks again.
+	// PublicKey is the key it was signed for: another platform's, or one made anew, asks again.
 	PublicKey string `json:"public_key,omitempty"`
-	// Link and LinkedServers are about the key, not the certificate (linked.go):
-	// not kept with it. nil from a platform before linked keys.
+	// Link and LinkedServers are about the person's own keys, not the
+	// certificate (linked.go): not kept with it. nil from a platform before linked keys.
 	Link          *linkOffer      `json:"link,omitempty"`
 	LinkedServers *[]linkedServer `json:"linked_servers,omitempty"`
 	// Failed: ssh failed with it once. A new one is asked for; it is used again
@@ -131,30 +129,32 @@ type certificateRequest struct {
 func (a *App) ssh(args []string) error {
 	fs := a.newFlags("servers ssh")
 	account := fs.String("u", odooAccount, "the account: odoo (the server's shell) or root")
-	keyPath := fs.String("key", "", "your private key (default: $"+keyVariable+"_<server id>, else $"+keyVariable+")")
+	keyPath := fs.String("key", "", "your own key linked to the server, for when the platform does not answer "+
+		"(default: $"+keyVariable+"_<server id>, else $"+keyVariable+")")
 	namespace := fs.String("namespace", "", "look the server up in this namespace only")
 	reason := fs.String("reason", "", "with -u root: why, quoted in the notice the server's owners read")
 	fs.Usage = func() {
 		fmt.Fprint(a.stderr, "Usage: cw servers ssh <server> [-u odoo|root] [--reason text] [--key path] [--namespace code] [-- command]\n\n"+
 			"Opens the server's shell as odoo from this machine (the dashboard's server shell), with a\n"+
-			"certificate the platform signs for your own key; it takes terminal access to the server.\n"+
+			"certificate the platform signs for this computer; it takes terminal access to the server.\n"+
 			"-u root signs in to root instead, which takes an operator or an Admin of the namespace that owns\n"+
 			"the server's cloud provider. A command after -- needs -u root: the odoo shell opens a shell only.\n"+
 			"A root certificate is mailed to the server's owners (to the operators for staff); --reason\n"+
 			"says why in that mail, and asks for a new certificate so that the mail goes out.\n\n"+
+			"cw signs in with a key of its own, made on this computer, not with one of yours. The first time,\n"+
+			"cw opens a page in the browser and waits: approve this computer there when the page shows the\n"+
+			"code cw prints. My Settings → SSH Keys lists your computers.\n\n"+
 			"The certificate lasts as long as the server's setting says (15 minutes by default); cw keeps it\n"+
 			"per server and account and asks again once it runs out, or once ssh failed with it (revoked).\n"+
-			"Register the key in My Settings → SSH Keys first; the token needs servers.ssh_certificate\n"+
-			"ticked; the server's sign-in log names you.\n"+
-			"A key without its .pub has its public key read by ssh-keygen -y (an encrypted key asks for its\n"+
-			"passphrase).\n\n"+
+			"The token needs whoami and servers.ssh_certificate ticked; the server's sign-in log names you.\n\n"+
 			"When the platform does not answer, cw signs in with the certificate it kept while that is valid,\n"+
-			"else, with -u root only, with the key itself where it is linked to the server (My Settings → SSH\n"+
-			"Keys). cw learns which servers those are each time it asks for a new certificate, and offers once\n"+
-			"to link a server that is not. It then finds a linked server by its id or name, any other by its\n"+
-			"id. When the platform refuses, cw stops.\n\n"+
-			"The key is --key, else the path in "+keyVariable+"_<server id> (the id cw servers lists, as in\n"+
-			keyVariable+"_srv_7k2m9xq4pzta, or in capitals), else the path in "+keyVariable+".\n\nFlags:\n")
+			"else, with -u root only, with your own key where you linked it to the server (My Settings → SSH\n"+
+			"Keys). Only then does cw read it: the one --key names, else the path in "+keyVariable+"_<server id>\n"+
+			"(the id cw servers lists, as in "+keyVariable+"_srv_7k2m9xq4pzta, or in capitals), else the path\n"+
+			"in "+keyVariable+". A key without its .pub has its public key read by ssh-keygen -y (an encrypted\n"+
+			"key asks for its passphrase). cw learns which servers hold a key of yours each time it asks for a\n"+
+			"new certificate, and offers once to link one to a server that has none. It then finds a linked\n"+
+			"server by its id or name, any other by its id. When the platform refuses, cw stops.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	own, command := splitCommand(args)
@@ -191,20 +191,22 @@ func (a *App) ssh(args []string) error {
 		return err
 	}
 	server := sshServer{id: id, typed: positional[0], account: *account, reason: strings.TrimSpace(*reason)}
-	key, public, err := a.sshKey(*keyPath, id)
-	if err != nil {
-		return err
-	}
-	login := sshLogin{key: key, public: public, dir: dir, command: command}
+	login := sshLogin{dir: dir, command: command}
 	if silence != nil {
-		return a.signInUnanswered(c, server, login, silence)
+		return a.signInUnanswered(c, server, login, *keyPath, silence)
 	}
-	certificate, err := a.serverCertificate(c, server, public, dir)
+	if login.key, err = a.ownKey(c.Base, dir); err != nil {
+		return err
+	}
+	certificate, err := a.serverCertificate(c, server, login)
 	if _, silent := platform.NoAnswer(err); silent {
-		return a.signInUnanswered(c, server, login, err)
+		return a.signInUnanswered(c, server, login, *keyPath, err)
 	}
 	if err != nil {
 		return err
+	}
+	if *keyPath != "" {
+		fmt.Fprintf(a.stderr, "cw: --key was not needed: it names your linked key, for when %s does not answer\n", hostOf(c.Base))
 	}
 	a.keepLinked(c, login, certificate.LinkedServers)
 	if a.offerLink(c, server, login, certificate.Link) {
@@ -217,11 +219,12 @@ func (a *App) ssh(args []string) error {
 	return a.signInCertified(server, login, certificate)
 }
 
-// sshLogin is what cw servers ssh signs in with: the private key, its public
-// line, cw's folder for what it keeps, and the command ssh is given.
+// sshLogin is what cw signs in with: the key, cw's folder for what it keeps,
+// and the command ssh is given.
 type sshLogin struct {
-	key, public, dir string
-	command          []string
+	key     sshKey
+	dir     string
+	command []string
 }
 
 // signInCertified signs in with certificate, kept for server.
@@ -230,7 +233,7 @@ func (a *App) signInCertified(server sshServer, login sshLogin, certificate sshC
 		return err
 	}
 	kept := server.kept()
-	return a.signIn(sshArgs(login.key, login.dir, kept, certificate, login.command), login.dir, kept, certificate)
+	return a.signIn(sshArgs(login, kept, certificate), login.dir, kept, certificate)
 }
 
 // splitCommand parts cw's own arguments from the command after "--", which is ssh's.
@@ -243,22 +246,18 @@ func splitCommand(args []string) (own, command []string) {
 	return args, nil
 }
 
-// sshKey is the private key and its public line, for server id: the key
-// keyPath names, its public line from the .pub beside it or from ssh-keygen.
-func (a *App) sshKey(flagPath, id string) (key, public string, err error) {
-	path, from := a.keyPath(flagPath, id)
-	if path == "" {
-		return "", "", fmt.Errorf("no SSH key named for %s: set %s_%s (this server) or %s (every server) "+
-			"to your private key's path, or pass --key", id, keyVariable, id, keyVariable)
+// namedKey is the person's own key at path, its public line from the .pub
+// beside it or from ssh-keygen; from is what named it.
+func (a *App) namedKey(path, from string) (sshKey, error) {
+	key := sshKey{path: a.expandHome(path)}
+	var err error
+	if key.public, err = a.publicKey(key.path); err != nil {
+		return sshKey{}, fmt.Errorf("%s: %w", from, err)
 	}
-	key = a.expandHome(path)
-	if public, err = a.publicKey(key); err != nil {
-		return "", "", fmt.Errorf("%s: %w", from, err)
-	}
-	return key, public, nil
+	return key, nil
 }
 
-// keyPath is the key's path and what named it: --key, else the server's own
+// keyPath is the linked key's path and what named it: --key, else the server's own
 // variable (its id as cw lists it, or in capitals), else the one for every server.
 func (a *App) keyPath(flagPath, id string) (path, from string) {
 	if flagPath != "" {
@@ -289,18 +288,13 @@ func (a *App) publicKey(key string) (string, error) {
 }
 
 // deriveKey runs ssh-keygen -y on key in this terminal, so an encrypted key asks
-// for its passphrase; tests replace it.
+// for its passphrase.
 func (a *App) deriveKey(key string) (string, error) {
-	if a.keygenRunner != nil {
-		return a.keygenRunner(key)
-	}
-	cmd := exec.Command("ssh-keygen", "-y", "-f", key)
-	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-	out, err := cmd.Output()
+	out, err := a.keygen(true, "-y", "-f", key)
 	if err != nil {
 		return "", err
 	}
-	line := strings.TrimSpace(string(out))
+	line := strings.TrimSpace(out)
 	if len(strings.Fields(line)) < 2 {
 		return "", errors.New("ssh-keygen printed no public key")
 	}
@@ -327,7 +321,7 @@ func (a *App) sshDir() (string, error) {
 }
 
 // serverCertificate is cw servers ssh's certificate for the server and account.
-func (a *App) serverCertificate(c *platform.Client, server sshServer, public, dir string) (sshCertificate, error) {
+func (a *App) serverCertificate(c *platform.Client, server sshServer, login sshLogin) (sshCertificate, error) {
 	return a.certificate(c, certificateRequest{
 		command:  "cw servers ssh",
 		kept:     server.kept(),
@@ -344,22 +338,21 @@ func (a *App) serverCertificate(c *platform.Client, server sshServer, public, di
 			}
 			return "for " + server.account + " on " + server.typed, nil
 		},
-	}, public, dir)
+	}, login)
 }
 
 // certificate is the kept certificate while it holds for this key, else a new
 // one from the platform, kept once it is what was asked.
-func (a *App) certificate(c *platform.Client, req certificateRequest, public, dir string) (sshCertificate, error) {
+func (a *App) certificate(c *platform.Client, req certificateRequest, login sshLogin) (sshCertificate, error) {
+	dir, public := login.dir, login.key.public
 	if !req.fresh {
 		if kept, ok := a.keptCertificate(dir, req.kept, public); ok && !kept.Failed {
 			return kept, nil
 		}
 	}
-	body := map[string]any{"public_key": public}
-	maps.Copy(body, req.body)
-	raw, _, err := a.postWriteWithin(c, req.path, body, req.patience)
+	raw, err := a.askCertificate(c, req, public)
 	if err != nil {
-		return sshCertificate{}, certificateError(c, req, err)
+		return sshCertificate{}, err
 	}
 	var fresh sshCertificate
 	if err := platform.Decode(raw, &fresh); err != nil {
@@ -389,6 +382,24 @@ func (a *App) certificate(c *platform.Client, req certificateRequest, public, di
 	return fresh, os.WriteFile(keptPath(dir, req.kept, ".json"), meta, 0o600)
 }
 
+// askCertificate asks the platform for the certificate, and again once the
+// person approved this computer.
+func (a *App) askCertificate(c *platform.Client, req certificateRequest, public string) (json.RawMessage, error) {
+	body := map[string]any{"public_key": public}
+	maps.Copy(body, req.body)
+	raw, _, err := a.postWriteWithin(c, req.path, body, req.patience)
+	if accessDenied(err) {
+		if err := a.approveComputer(c, public, certificateError(c, req, err)); err != nil {
+			return nil, err
+		}
+		raw, _, err = a.postWriteWithin(c, req.path, body, req.patience)
+	}
+	if err != nil {
+		return nil, certificateError(c, req, err)
+	}
+	return raw, nil
+}
+
 // keptCertificate is the certificate kept under that name while it holds for this key.
 func (a *App) keptCertificate(dir, name, public string) (kept sshCertificate, ok bool) {
 	raw, err := os.ReadFile(keptPath(dir, name, ".json"))
@@ -404,11 +415,15 @@ func (a *App) keptCertificate(dir, name, public string) (kept sshCertificate, ok
 // except that a 403 access_denied gets the request's hint on a line of its own
 // (a 400 says its reason itself: Harden Server sets the server up).
 func certificateError(c *platform.Client, req certificateRequest, err error) error {
-	var refused *platform.APIError
-	if errors.As(err, &refused) && refused.Status == http.StatusForbidden && refused.Code == "access_denied" {
+	if accessDenied(err) {
 		return fmt.Errorf("%w\n%s", err, req.hint)
 	}
 	return writeError(c, req.command, err)
+}
+
+func accessDenied(err error) bool {
+	var refused *platform.APIError
+	return errors.As(err, &refused) && refused.Status == http.StatusForbidden && refused.Code == "access_denied"
 }
 
 func sameKey(a, b string) bool {
@@ -428,20 +443,20 @@ func validUntil(value string) time.Time {
 
 // sshArgs is ssh's command line: the key and its certificate (kept names their
 // files), the platform's pin of the host key.
-func sshArgs(key, dir, kept string, certificate sshCertificate, command []string) []string {
+func sshArgs(login sshLogin, kept string, certificate sshCertificate) []string {
 	checking := "StrictHostKeyChecking=yes"
 	if len(certificate.KnownHosts) == 0 {
 		// The platform has no pin yet: the first sign-in pins it in cw's own file.
 		checking = "StrictHostKeyChecking=accept-new"
 	}
 	args := []string{
-		"-i", key,
-		"-o", "CertificateFile=" + optionPath(keptPath(dir, kept, "-cert.pub")),
+		"-i", login.key.path,
+		"-o", "CertificateFile=" + optionPath(keptPath(login.dir, kept, "-cert.pub")),
 		"-o", "IdentitiesOnly=yes",
-		"-o", "UserKnownHostsFile=" + optionPath(keptPath(dir, kept, "-known_hosts")),
+		"-o", "UserKnownHostsFile=" + optionPath(keptPath(login.dir, kept, "-known_hosts")),
 		"-o", checking,
 	}
-	return append(args, sshTarget(certificate.User, certificate.Host, certificate.Port, command)...)
+	return append(args, sshTarget(certificate.User, certificate.Host, certificate.Port, login.command)...)
 }
 
 // sshTarget ends ssh's command line: the port unless it is 22, the login at the host, the command.

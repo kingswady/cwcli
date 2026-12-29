@@ -4,44 +4,41 @@ import (
 	"fmt"
 
 	"github.com/kingswady/cwcli/internal/output"
-	"github.com/kingswady/cwcli/internal/platform"
 )
 
 // cw apps ssh opens an app's shell from this machine, what the dashboard's app
 // shell opens: bash in its container, or Odoo's shell with --shell. Like cw
-// servers ssh it signs in with a certificate the platform signs for one of the
-// person's own keys, to the login appshell on the app's server; the
-// certificate forces that shell, so it runs no command of its own. The
-// platform's side, in deployment_workflow: docs/specs/ssh-odoo-default-root-owners.md.
+// servers ssh it signs in with a certificate the platform signs for cw's own
+// key, to the login appshell on the app's server; the certificate forces that
+// shell, so it runs no command of its own, and without the platform there is
+// no way in. The platform's side, in deployment_workflow:
+// docs/specs/ssh-odoo-default-root-owners.md.
 
 // appShellAccount is the account an app shell's certificate opens.
 const appShellAccount = "app"
 
-// appShellHint says what an app's shell takes: the platform answers an
-// unregistered key and too low a level with the same 403.
-const appShellHint = "an app's shell takes Developer Plus outside production, Maintainer or Admin on production; " +
-	"your key must also be in My Settings → SSH Keys"
+// appShellHint says what an app's shell takes: the platform's 403 does not.
+const appShellHint = "an app's shell takes Developer Plus outside production, Maintainer or Admin on production"
 
 func (a *App) appSSH(args []string) error {
 	fs := a.newFlags("apps ssh")
 	odooShell := fs.Bool("shell", false, "open Odoo's shell (its Python shell on the app's database) instead of bash")
-	keyPath := fs.String("key", "", "your private key (default: $"+keyVariable+"_<server id>, else $"+keyVariable+")")
 	namespace := fs.String("namespace", "", "look the app up in this namespace only")
 	apps := resourceNamed("apps")
 	narrow := narrowFlags(fs, apps, "<app>")
 	fs.Usage = func() {
-		fmt.Fprintf(a.stderr, "Usage: cw apps ssh <app> [--shell] [--key path] [--namespace code]\n\n"+
+		fmt.Fprintf(a.stderr, "Usage: cw apps ssh <app> [--shell] [--namespace code]\n\n"+
 			"Opens the app's shell from this machine, what the dashboard's app shell opens: bash in its\n"+
 			"container, or with --shell Odoo's shell on its database. It takes Developer Plus outside\n"+
 			"production, Maintainer or Admin on production. The shell is all it opens: a command after --\n"+
 			"is refused.\n\n"+
-			"The certificate the platform signs for your own key lasts as long as the setting of the app's\n"+
-			"server says (15 minutes by default); cw keeps it per app and mode and asks again once it runs\n"+
-			"out. Register the key in My Settings → SSH Keys first; the token needs apps.get and\n"+
-			"apps.ssh_certificate ticked.\n\n"+
-			"The key is --key, else the path in "+keyVariable+"_<server id> (the app's server, its id as cw\n"+
-			"servers lists it), else the path in "+keyVariable+". Where several apps share the name,\n"+
-			"%s narrow which one it means.\n\nFlags:\n", joinFlags(narrowing(apps), "and"))
+			"cw signs in with a key of its own, made on this computer, and a certificate the platform signs\n"+
+			"for it. The first time, cw opens a page in the browser and waits: approve this computer there\n"+
+			"when the page shows the code cw prints. The certificate lasts as long as the setting of the\n"+
+			"app's server says (15 minutes by default); cw keeps it per app and mode and asks again once it\n"+
+			"runs out. The token needs whoami, apps.get and apps.ssh_certificate ticked.\n\n"+
+			"Where several apps share the name, %s narrow which one it means.\n\nFlags:\n",
+			joinFlags(narrowing(apps), "and"))
 		fs.PrintDefaults()
 	}
 	own, command := splitCommand(args)
@@ -64,16 +61,12 @@ func (a *App) appSSH(args []string) error {
 	if err != nil {
 		return err
 	}
-	serverID, err := serverOf(c, app)
-	if err != nil {
-		return err
-	}
-	key, public, err := a.sshKey(*keyPath, serverID)
-	if err != nil {
-		return err
-	}
 	dir, err := a.sshDir()
 	if err != nil {
+		return err
+	}
+	login := sshLogin{dir: dir}
+	if login.key, err = a.ownKey(c.Base, dir); err != nil {
 		return err
 	}
 	mode, words := "shell", "the shell"
@@ -94,23 +87,10 @@ func (a *App) appSSH(args []string) error {
 			}
 			return "for " + words + " of " + output.Text(app["name"]), nil
 		},
-	}, public, dir)
+	}, login)
 	if err != nil {
 		return err
 	}
 	// -t: the forced shell needs a terminal; no command, the certificate names it.
-	return a.signIn(append([]string{"-t"}, sshArgs(key, dir, kept, certificate, nil)...), dir, kept, certificate)
-}
-
-// serverOf is the id of the server app runs on: its key is CW_SERVER_SSH_<server id>.
-// A platform from before app shells does not send it.
-func serverOf(c *platform.Client, app record) (string, error) {
-	value, sent := app["server_id"]
-	if !sent {
-		return "", fmt.Errorf("%s does not offer cw apps ssh yet — it needs a newer platform version", c.Base)
-	}
-	if id := output.Text(value); id != "-" {
-		return id, nil
-	}
-	return "", fmt.Errorf("%s runs on no server: it has no shell to open", output.Text(app["name"]))
+	return a.signIn(append([]string{"-t"}, sshArgs(login, kept, certificate)...), dir, kept, certificate)
 }
