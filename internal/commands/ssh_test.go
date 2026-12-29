@@ -124,9 +124,9 @@ func checkKeptFiles(t *testing.T, dir, kept, login string) {
 func sshCommandLine(h *harness, account, login string, command ...string) string {
 	dir := filepath.Join(h.app.configDir, "ssh")
 	return strings.Join(append([]string{
-		"-i", ownKeyFile(h),
-		"-o", `CertificateFile="` + filepath.Join(dir, "41-"+account+"-cert.pub") + `"`,
+		"-i", filepath.Join(dir, "41-"+account),
 		"-o", "IdentitiesOnly=yes",
+		"-o", "PubkeyAcceptedKeyTypes=ssh-ed25519-cert-v01@openssh.com",
 		"-o", `UserKnownHostsFile="` + filepath.Join(dir, "41-"+account+"-known_hosts") + `"`,
 		"-o", "StrictHostKeyChecking=yes",
 		"-p", "2222", login + "@192.0.2.9",

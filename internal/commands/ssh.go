@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -103,7 +105,8 @@ func (s sshServer) body() map[string]any {
 func (s sshServer) kept() string { return s.id + "-" + s.account }
 
 // keptPath is a file cw keeps for one certificate, kept naming it ("41-odoo",
-// "app-12-shell"): suffix "-cert.pub", "-known_hosts" or ".json".
+// "app-12-shell"): suffix "-cert.pub", "-known_hosts" or ".json", "" for cw's
+// key under that name (putKeyBeside).
 func keptPath(dir, kept, suffix string) string {
 	return filepath.Join(dir, kept+suffix)
 }
@@ -143,8 +146,8 @@ func (a *App) ssh(args []string) error {
 			"says why in that mail, and asks for a new certificate so that the mail goes out.\n\n"+
 			"cw signs in with a key of its own, made on this computer. The first time, cw opens a page in the\n"+
 			"browser and waits: approve this computer there when the page shows the code cw prints. My\n"+
-			"Settings → SSH Keys lists your computers. The ssh it starts still follows your ~/.ssh/config: when\n"+
-			"a server refuses the certificate, ssh tries a key you named there.\n\n"+
+			"Settings → SSH Keys lists your computers. The ssh it starts follows your ~/.ssh/config, but signs\n"+
+			"in with the certificate only, not with a key you named there.\n\n"+
 			"The certificate lasts as long as the server's setting says (15 minutes by default); cw keeps it\n"+
 			"per server and account and asks again once it runs out, or once ssh failed with it (revoked).\n"+
 			"The token needs whoami and servers.ssh_certificate ticked; the server's sign-in log names you.\n\n"+
@@ -233,8 +236,7 @@ func (a *App) signInCertified(server sshServer, login sshLogin, certificate sshC
 	if err := checkTarget(certificate.User, certificate.Host, certificate.Port); err != nil {
 		return err
 	}
-	kept := server.kept()
-	return a.signIn(sshArgs(login, kept, certificate), login.dir, kept, certificate)
+	return a.signIn(login, server.kept(), certificate)
 }
 
 // splitCommand parts cw's own arguments from the command after "--", which is ssh's.
@@ -442,10 +444,12 @@ func validUntil(value string) time.Time {
 	return time.Time{}
 }
 
-// sshArgs is ssh's command line: the key and its certificate (kept names their
-// files), the platform's pin of the host key. ssh also tries a key named in
-// ~/.ssh/config. PubkeyAcceptedKeyTypes with certificates only does not stop
-// that: beside a CertificateFile it drops cw's own key too, and nothing signs.
+// sshArgs is ssh's command line: cw's key with its certificate beside it (kept
+// names both), the platform's pin of the host key. ssh signs in with that
+// certificate or not at all: it follows ~/.ssh/config, and would else go on with
+// a key named there once the server refused it. PubkeyAcceptedKeyTypes is the
+// name every OpenSSH takes, and holds only for a certificate ssh finds beside
+// the key: with CertificateFile it drops cw's key as well, and nothing signs.
 func sshArgs(login sshLogin, kept string, certificate sshCertificate) []string {
 	checking := "StrictHostKeyChecking=yes"
 	if len(certificate.KnownHosts) == 0 {
@@ -453,9 +457,9 @@ func sshArgs(login sshLogin, kept string, certificate sshCertificate) []string {
 		checking = "StrictHostKeyChecking=accept-new"
 	}
 	args := []string{
-		"-i", login.key.path,
-		"-o", "CertificateFile=" + optionPath(keptPath(login.dir, kept, "-cert.pub")),
+		"-i", keptPath(login.dir, kept, ""),
 		"-o", "IdentitiesOnly=yes",
+		"-o", "PubkeyAcceptedKeyTypes=ssh-ed25519-cert-v01@openssh.com",
 		"-o", "UserKnownHostsFile=" + optionPath(keptPath(login.dir, kept, "-known_hosts")),
 		"-o", checking,
 	}
@@ -492,19 +496,43 @@ func optionPath(path string) string {
 	return `"` + path + `"`
 }
 
-// signIn runs ssh with certificate, kept under kept. When ssh itself fails with
-// a certificate kept from an earlier sign-in, cw lets it go: a revoked one is
-// refused until it runs out, and ssh says only "Permission denied", so the
-// next run asks for a new one. ssh fails the same way when the connection
-// breaks, so cw never signs in again on its own.
-func (a *App) signIn(args []string, dir, kept string, certificate sshCertificate) error {
-	err := a.runSSH(args)
+// signIn runs ssh with certificate, kept under kept; options come before the
+// rest of its command line. When ssh itself fails with a certificate kept from
+// an earlier sign-in, cw lets it go: a revoked one is refused until it runs
+// out, and ssh says only "Permission denied", so the next run asks for a new
+// one. ssh fails the same way when the connection breaks, so cw never signs in
+// again on its own.
+func (a *App) signIn(login sshLogin, kept string, certificate sshCertificate, options ...string) error {
+	if err := putKeyBeside(login, kept); err != nil {
+		return fmt.Errorf("putting cw's key beside its certificate: %w", err)
+	}
+	err := a.runSSH(append(options, sshArgs(login, kept, certificate)...))
 	var exit interface{ ExitCode() int }
-	if certificate.reused && errors.As(err, &exit) && exit.ExitCode() == sshFailed && markFailed(dir, kept, certificate) {
+	if certificate.reused && errors.As(err, &exit) && exit.ExitCode() == sshFailed && markFailed(login.dir, kept, certificate) {
 		fmt.Fprintf(a.stderr, "cw: ssh failed with certificate %s, kept from an earlier sign-in (revoked, or the "+
 			"connection broke); cw let it go: run the command again for a new one\n", certificate.Serial)
 	}
 	return err
+}
+
+// putKeyBeside has cw's key under the name its certificate is kept by, where
+// ssh looks for the two together: a link to it, or a copy where the disk has none.
+func putKeyBeside(login sshLogin, kept string) error {
+	path := keptPath(login.dir, kept, "")
+	key, err := os.ReadFile(login.key.path)
+	if err != nil {
+		return err
+	}
+	if beside, err := os.ReadFile(path); err == nil && bytes.Equal(beside, key) {
+		return os.Chmod(path, 0o600)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if os.Link(login.key.path, path) == nil {
+		return nil
+	}
+	return config.WritePrivate(path, key)
 }
 
 // markFailed marks the kept certificate as one ssh failed with, unless it was

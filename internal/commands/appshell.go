@@ -92,5 +92,5 @@ func (a *App) appSSH(args []string) error {
 		return err
 	}
 	// -t: the forced shell needs a terminal; no command, the certificate names it.
-	return a.signIn(append([]string{"-t"}, sshArgs(login, kept, certificate)...), dir, kept, certificate)
+	return a.signIn(login, kept, certificate, "-t")
 }

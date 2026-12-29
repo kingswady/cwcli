@@ -77,9 +77,9 @@ func appShellCommandLine(h *harness, mode string) string {
 	kept := filepath.Join(h.app.configDir, "ssh", "app-"+shellApp+"-"+mode)
 	return strings.Join([]string{
 		"-t",
-		"-i", ownKeyFile(h),
-		"-o", `CertificateFile="` + kept + `-cert.pub"`,
+		"-i", kept,
 		"-o", "IdentitiesOnly=yes",
+		"-o", "PubkeyAcceptedKeyTypes=ssh-ed25519-cert-v01@openssh.com",
 		"-o", `UserKnownHostsFile="` + kept + `-known_hosts"`,
 		"-o", "StrictHostKeyChecking=yes",
 		"-p", "2222", "appshell@192.0.2.9",

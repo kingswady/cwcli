@@ -328,9 +328,8 @@ My Settings → SSH Keys lists your computers; one you remove there gets no more
 the platform's key from this computer.
 
 **cw reads no key file of yours** but the one you name for the time the platform is down, and only then. The `ssh`
-it starts still follows your `~/.ssh/config`, so a `ProxyJump` there goes on working, and so does an `IdentityFile`:
-when a server refuses the certificate, ssh tries the key you named there, and signs you in with it, not with the
-certificate cw announced, if the server takes it.
+it starts still follows your `~/.ssh/config`, so a `ProxyJump` there goes on working. It signs in with the
+certificate or not at all: a key you named there is not tried when a server refuses it.
 
 ### When the platform does not answer
 

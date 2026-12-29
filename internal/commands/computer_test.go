@@ -159,7 +159,7 @@ func someoneAt(h *harness) *question {
 func TestCwMakesItsOwnKeyOnce(t *testing.T) {
 	var asked []string
 	server := sshPlatform(t, soonOver(), &asked)
-	h, ran := sshHarness(t, server)
+	h, _ := sshHarness(t, server)
 	for range 2 {
 		if code := h.run("servers", "ssh", "41"); code != 0 {
 			t.Fatalf("exit %d: %s", code, h.stderr)
@@ -167,9 +167,6 @@ func TestCwMakesItsOwnKeyOnce(t *testing.T) {
 	}
 	if made := h.keygen.made.Load(); made != 1 || len(asked) != 2 {
 		t.Errorf("%d keys made for %d certificates", made, len(asked))
-	}
-	if (*ran)[1] != ownKeyFile(h) {
-		t.Errorf("ssh %v: not cw's own key", *ran)
 	}
 	for path, mode := range map[string]os.FileMode{ownKeyFile(h): 0o600, ownKeyFile(h) + ".pub": 0o600, sshFolder(h): 0o700} {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
@@ -472,6 +469,29 @@ func TestWaitingForAnApprovalGoesOnThroughAnOutage(t *testing.T) {
 	}
 }
 
+// "5 minutes at most" holds for a platform that asks cw to come back later than that.
+func TestWaitingForAnApprovalEndsInTimeForABusyPlatform(t *testing.T) {
+	p := newApproving(t, 1000)
+	p.outage = func(poll int) http.HandlerFunc {
+		if poll == 1 {
+			return nil
+		}
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "420")
+			refusal(429, "rate_limited")(w, r)
+		}
+	}
+	h, _ := sshHarness(t, p.Server)
+	someoneAt(h)
+	start := h.app.clock()
+	if code := h.run("servers", "ssh", "41"); code != 1 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if took := h.app.clock().Sub(start); took > 5*time.Minute {
+		t.Errorf("waited %s", took)
+	}
+}
+
 func TestWaitingForAnApprovalEnds(t *testing.T) {
 	t.Run("after five minutes", func(t *testing.T) {
 		p := newApproving(t, 1000)
@@ -644,6 +664,76 @@ func TestTheNameOfThisComputer(t *testing.T) {
 	h.app.hostname = func() (string, error) { return "", errors.New("no name") }
 	if got := h.app.computerName(); got != "" {
 		t.Errorf("%q: the platform names it", got)
+	}
+}
+
+// ssh finds a certificate beside the key it is given, by the key's name: only so
+// can it be told to sign in with nothing but the certificate.
+func TestSSHGetsTheKeyBesideItsCertificate(t *testing.T) {
+	var asked []string
+	h, ran := sshHarness(t, sshPlatform(t, inAnHour(), &asked))
+	beside := filepath.Join(sshFolder(h), "41-odoo")
+	signIn := func(when string) {
+		t.Helper()
+		if code := h.run("servers", "ssh", "41"); code != 0 {
+			t.Fatalf("%s: exit %d: %s", when, code, h.stderr)
+		}
+		own, err := os.ReadFile(ownKeyFile(h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := os.ReadFile(beside); err != nil || string(raw) != string(own) {
+			t.Errorf("%s: %q %v, want cw's key", when, raw, err)
+		}
+		if info, _ := os.Stat(beside); info == nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: it is not 0600", when)
+		}
+		if (*ran)[1] != beside {
+			t.Errorf("%s: ssh got %s", when, (*ran)[1])
+		}
+	}
+	signIn("first")
+	signIn("again")
+	if err := os.Remove(beside); err != nil {
+		t.Fatal(err)
+	}
+	signIn("gone, with the certificate still kept")
+	if err := os.Remove(beside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(beside, []byte("another key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signIn("another key there")
+	if left, _ := filepath.Glob(filepath.Join(sshFolder(h), ".*")); len(left) != 0 {
+		t.Errorf("left behind: %q", left)
+	}
+}
+
+// Without the key a kept certificate opens nothing: no copy of it may stay.
+func TestLogoutDeletesTheKeyBesideEachCertificate(t *testing.T) {
+	var asked []string
+	h, _ := sshHarness(t, sshPlatform(t, inAnHour(), &asked))
+	for _, account := range []string{"odoo", "root"} {
+		if code := h.run("servers", "ssh", "41", "-u", account); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+	}
+	other := filepath.Join(sshFolder(h), "52-odoo")
+	for name, content := range map[string]string{"": "another platform's", ".json": `{"public_key": "ssh-ed25519 AAAAOTHER"}`} {
+		if err := os.WriteFile(other+name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := h.run("logout"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	left, _ := filepath.Glob(filepath.Join(sshFolder(h), "41-*"))
+	if len(left) != 0 {
+		t.Errorf("left of the platform's: %q", left)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another platform's is gone: %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -101,6 +102,9 @@ func (a *App) forgetOwnKey(base string) (bool, error) {
 		return false, nil
 	}
 	path := ownKeyPath(filepath.Join(a.configDir, "ssh"), base)
+	if err := forgetBeside(path); err != nil {
+		return false, err
+	}
 	if err := os.Remove(path + ".pub"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
@@ -109,6 +113,38 @@ func (a *App) forgetOwnKey(base string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// forgetBeside deletes the certificates kept for the key at path, and the key
+// beside each (putKeyBeside): one left there would go on opening its server.
+func forgetBeside(path string) error {
+	key, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, entry := range entries {
+		beside := filepath.Join(filepath.Dir(path), entry.Name())
+		if beside == path || !entry.Type().IsRegular() {
+			continue
+		}
+		if held, err := os.ReadFile(beside); err != nil || !bytes.Equal(held, key) {
+			continue
+		}
+		for _, suffix := range []string{"-cert.pub", "-known_hosts", ".json", ""} {
+			if err := os.Remove(beside + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				failed = append(failed, err)
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // keygen runs ssh-keygen: where it may ask for a passphrase in this terminal,
@@ -225,7 +261,8 @@ func (a *App) awaitApproval(c *platform.Client, public, login string) error {
 	var silence string // why the last question got no answer, and since when none did
 	var since time.Time
 	for a.clock().Before(deadline) {
-		if !a.wait(ctx, pause) {
+		// A busy platform may ask for more than is left.
+		if !a.wait(ctx, min(pause, deadline.Sub(a.clock()))) {
 			break
 		}
 		me, err := identity(ctx, c)
