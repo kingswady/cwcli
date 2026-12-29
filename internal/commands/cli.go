@@ -354,7 +354,7 @@ Usage: cw <command> [flags]
 
 Account
   login           Save an API token (create one in My Settings → API Tokens)
-  logout          Forget the saved token
+  logout          Forget the saved token and delete cw's own key: the next sign-in to a server is approved anew
   whoami          Show who the token acts as, and its namespaces
   namespaces      The token's namespaces: the codes --namespace takes
   use             Switch between platforms you logged in to

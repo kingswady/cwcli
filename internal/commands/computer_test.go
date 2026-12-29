@@ -413,9 +413,9 @@ func TestAnUnknownComputerIsApprovedInTheBrowser(t *testing.T) {
 		t.Errorf("%s: a + in a query is a space", page.RawQuery)
 	}
 	host := strings.TrimPrefix(p.URL, "http://")
-	want := "cw: " + host + " does not know this computer yet: approve it once in the browser, when it shows the code " +
+	want := "cw: " + host + " does not know this computer yet: approve it once in the browser, as ana@acme.test, when it shows the code " +
 		approvalCode(ownPublic) + "\ncw: opening " + q.opened[0] + "\n" +
-		"cw: waiting for the approval, 5 minutes at most (Ctrl-C stops)\ncw: approved\ncw: certificate 7 for root on 41, "
+		"cw: waiting for the approval by ana@acme.test, 5 minutes at most (Ctrl-C stops)\ncw: approved\ncw: certificate 7 for root on 41, "
 	if !strings.HasPrefix(h.stderr.String(), want) || h.stdout.Len() != 0 {
 		t.Errorf("stderr\n got %q\nwant %q\nstdout %q", h.stderr, want, h.stdout)
 	}
@@ -483,6 +483,35 @@ func TestWaitingForAnApprovalEnds(t *testing.T) {
 			t.Errorf("%d polls, asked %q: every two seconds for five minutes", p.polls, p.asked)
 		}
 	})
+	t.Run("after five minutes, the platform silent to the end", func(t *testing.T) {
+		p := newApproving(t, 1000)
+		p.outage = func(poll int) http.HandlerFunc {
+			if poll == 2 || poll >= 5 { // it answered in between
+				return page(503)
+			}
+			return nil
+		}
+		h, ran := sshHarness(t, p.Server)
+		someoneAt(h)
+		silentSince := h.app.clock().Add(8 * time.Second).Local().Format("15:04:05")
+		stopped(t, h, h.run("servers", "ssh", "41", "-u", "root"), ran,
+			"cw: "+strings.TrimPrefix(p.URL, "http://")+" has not answered since "+silentSince+" (HTTP 503): run the command again\n")
+		if strings.Contains(h.stderr.String(), "did not approve") {
+			t.Errorf("stderr %q: nobody knows that", h.stderr)
+		}
+	})
+	t.Run("after five minutes, the platform back before", func(t *testing.T) {
+		p := newApproving(t, 1000)
+		p.outage = func(poll int) http.HandlerFunc {
+			if poll > 1 && poll < 151 {
+				return page(503)
+			}
+			return nil
+		}
+		h, ran := sshHarness(t, p.Server)
+		someoneAt(h)
+		stopped(t, h, h.run("servers", "ssh", "41"), ran, "cw: ana@acme.test did not approve this computer within 5 minutes")
+	})
 	t.Run("when the token is refused", func(t *testing.T) {
 		p := newApproving(t, 1000)
 		p.outage = func(poll int) http.HandlerFunc {
@@ -523,7 +552,7 @@ func TestWithoutATerminalTheAddressIsPrinted(t *testing.T) {
 			q := someoneAt(h)
 			prepare(h)
 			stopped(t, h, h.run("servers", "ssh", "41", "-u", "root", "--", "uptime"), ran,
-				"does not know this computer yet: open this address on any computer, approve it there when it shows the code "+
+				"does not know this computer yet: open this address on any computer, approve it there as ana@acme.test when it shows the code "+
 					approvalCode(ownPublic)+", and run the command again\n"+p.URL+approvePage+"&cw_key=")
 			if p.polls != 1 || len(q.opened) != 0 || h.stdout.Len() != 0 {
 				t.Errorf("%d polls, opened %q, stdout %q", p.polls, q.opened, h.stdout)
@@ -542,8 +571,7 @@ func TestAPlatformThatKnowsNoComputersIsTooOld(t *testing.T) {
 	}
 }
 
-// Refused, and then silent, or a token without whoami: a refusal stands, the
-// linked key is not tried.
+// Refused, and then silent: a refusal stands, the linked key is not tried.
 func TestARefusalStandsWhenWhoamiDoesNotAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		whoami http.HandlerFunc
@@ -551,7 +579,6 @@ func TestARefusalStandsWhenWhoamiDoesNotAnswer(t *testing.T) {
 	}{
 		"a page":        {page(503), "is down or restarting"},
 		"no connection": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "cannot reach"},
-		"not held":      {refusal(403, "function_not_allowed"), "(give the token more access in My Settings → API Tokens)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newLinkedPlatform(t, linkedWeb())
@@ -566,6 +593,26 @@ func TestARefusalStandsWhenWhoamiDoesNotAnswer(t *testing.T) {
 			stopped(t, h, h.run("servers", "ssh", "41", "-u", "root"), ran, "cw: No\n"+accessHints["root"]+
 				"\ncw could not ask whether "+p.host()+" knows this computer: ", tc.why)
 		})
+	}
+}
+
+// What the shell takes is beside the point when the token cannot ask: that
+// alone is said, and nothing else is tried.
+func TestATokenWithoutWhoamiIsToldThatAlone(t *testing.T) {
+	p := newLinkedPlatform(t, linkedWeb())
+	h, ran := signedIn(t, p)
+	p.outage = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/whoami") {
+			refusal(403, "function_not_allowed")(w, r)
+			return
+		}
+		refusal(403, "access_denied")(w, r)
+	}
+	stopped(t, h, h.run("servers", "ssh", "41", "-u", "root"), ran)
+	want := "cw: cannot tell whether " + p.host() + " knows this computer: the token needs whoami. " +
+		"Tick it in My Settings → API Tokens and run the command again\n"
+	if h.stderr.String() != want {
+		t.Errorf("stderr\n got %q\nwant %q", h.stderr, want)
 	}
 }
 
@@ -626,5 +673,59 @@ func TestLogoutDeletesThePlatformsKey(t *testing.T) {
 	h.stdout.Reset()
 	if code := h.run("logout"); code != 0 || strings.Contains(h.stdout.String(), "key") {
 		t.Errorf("exit %d, stdout %q: there was none", code, h.stdout)
+	}
+}
+
+// lockedStore is a keychain that does not let go of a token.
+type lockedStore struct{ memoryStore }
+
+func (lockedStore) Delete(string) error { return errors.New("keychain: locked") }
+
+// The key goes last: while cw is still logged in it stays, and once it is gone
+// its owner is told so, whatever else failed.
+func TestLogoutThatFailsHalfwaySaysWhatBecameOfTheKey(t *testing.T) {
+	said := "cw's key on this computer is deleted: remove the computer in My Settings → SSH Keys too.\n"
+	for name, tc := range map[string]struct {
+		breaks  func(t *testing.T, h *harness)
+		why     string
+		deleted bool
+	}{
+		"the token stays": {func(_ *testing.T, h *harness) { h.app.secrets = lockedStore{memoryStore{}} }, "cw: keychain: locked\n", false},
+		"the config cannot be saved": {func(t *testing.T, h *harness) {
+			if err := os.MkdirAll(filepath.Join(h.app.configDir, "config.json", "in the way"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "cw: the token is forgotten, but saving the config failed: ", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked []string
+			h, _ := sshHarness(t, sshPlatform(t, inAnHour(), &asked))
+			if code := h.run("servers", "ssh", "41"); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+			h.stderr.Reset()
+			tc.breaks(t, h)
+			if code := h.run("logout"); code != 1 || !strings.HasPrefix(h.stderr.String(), tc.why) {
+				t.Errorf("exit %d, stderr %q", code, h.stderr)
+			}
+			if _, err := os.Stat(ownKeyFile(h)); (err != nil) != tc.deleted {
+				t.Errorf("the key file: %v", err)
+			}
+			if told := strings.HasSuffix(h.stdout.String(), said); told != tc.deleted {
+				t.Errorf("stdout %q", h.stdout)
+			}
+		})
+	}
+}
+
+func TestTheHelpSaysThatLogoutDeletesTheKey(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"logout", "--help"}} {
+		h := newHarness(t, nil)
+		if code := h.run(args...); code != 0 {
+			t.Errorf("%q: exit %d", args, code)
+		}
+		if got := h.stdout.String() + h.stderr.String(); !strings.Contains(got, "cw's own key") || !strings.Contains(got, "approved anew") {
+			t.Errorf("%q says %q", args, got)
+		}
 	}
 }

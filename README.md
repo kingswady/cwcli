@@ -316,18 +316,21 @@ opens nothing by itself: no server knows it, and the platform signs a certificat
 the computer. The first `cw servers ssh` or `cw apps ssh` asks for that:
 
 ```
-cw: www.cloudwady.com does not know this computer yet: approve it once in the browser, when it shows the code 7F3A-91C2
+cw: www.cloudwady.com does not know this computer yet: approve it once in the browser, as ana@acme.test, when it shows the code 7F3A-91C2
 cw: opening https://www.cloudwady.com/…
-cw: waiting for the approval, 5 minutes at most (Ctrl-C stops)
+cw: waiting for the approval by ana@acme.test, 5 minutes at most (Ctrl-C stops)
 ```
 
-Approve it there, with your password and two-factor code, when the page shows the same code; cw then goes on with
-the sign-in. In a script cw does not wait: it prints the address and the code, and fails. The address can be opened
-on any computer.
+Approve it there, signed in as the account cw names, with your password and two-factor code, when the page shows
+the same code; cw then goes on with the sign-in. In a script cw does not wait: it prints the address and the code,
+and fails. The address can be opened on any computer.
 My Settings → SSH Keys lists your computers; one you remove there gets no more certificates. `cw logout` deletes
 the platform's key from this computer.
 
-**cw reads no key of yours** but the one you name for the time the platform is down, and only then.
+**cw reads no key file of yours** but the one you name for the time the platform is down, and only then. The `ssh`
+it starts still follows your `~/.ssh/config`, so a `ProxyJump` there goes on working, and so does an `IdentityFile`:
+when a server refuses the certificate, ssh tries the key you named there, and signs you in with it, not with the
+certificate cw announced, if the server takes it.
 
 ### When the platform does not answer
 
@@ -418,6 +421,9 @@ cw runs --app shop --state error --json
 My Settings → API Tokens and tick it. Exit codes: `0` success, `1` the platform
 refused or failed (or a run followed with `--wait` failed), `2` a mistake on the command line, `3` `cw attention`
 found something, `4` a run followed with `--wait` was still going at `--timeout`.
+
+`cw servers ssh` and `cw apps ssh` need cw's folder (`~/.config/cw` on Linux) kept between runs: a runner that
+starts empty makes a new key each time, and each new key has to be approved.
 
 ## License
 

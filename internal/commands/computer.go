@@ -184,6 +184,11 @@ func queryValue(text string) string {
 func (a *App) approveComputer(c *platform.Client, public string, refusal error) error {
 	host := hostOf(c.Base)
 	me, err := identity(context.Background(), c)
+	if functionNotAllowed(err) {
+		// The refusal's own words are left out: they send its reader after a role they may have.
+		return fmt.Errorf("cannot tell whether %s knows this computer: the token needs whoami. "+
+			"Tick it in My Settings → API Tokens and run the command again", host)
+	}
 	if err != nil {
 		return fmt.Errorf("%w\ncw could not ask whether %s knows this computer: %v", refusal, host, err)
 	}
@@ -197,24 +202,28 @@ func (a *App) approveComputer(c *platform.Client, public string, refusal error) 
 	if err != nil {
 		return err
 	}
+	// The browser may be signed in to another account, whose approval is not this one's.
+	login := plainLine(me.Login)
 	if !a.someoneIsThere() {
-		return fmt.Errorf("%s does not know this computer yet: open this address on any computer, approve it there "+
-			"when it shows the code %s, and run the command again\n%s", host, approvalCode(public), address)
+		return fmt.Errorf("%s does not know this computer yet: open this address on any computer, approve it there as %s "+
+			"when it shows the code %s, and run the command again\n%s", host, login, approvalCode(public), address)
 	}
-	fmt.Fprintf(a.stderr, "cw: %s does not know this computer yet: approve it once in the browser, when it shows the code %s\n",
-		host, approvalCode(public))
+	fmt.Fprintf(a.stderr, "cw: %s does not know this computer yet: approve it once in the browser, as %s, when it shows the code %s\n",
+		host, login, approvalCode(public))
 	a.openLink(address)
-	return a.awaitApproval(c, public, me.Login)
+	return a.awaitApproval(c, public, login)
 }
 
 // awaitApproval asks the platform until it knows the computer. It reads
 // nothing from the terminal: what is typed meanwhile is ssh's.
 func (a *App) awaitApproval(c *platform.Client, public, login string) error {
 	minutes := int(approvalWait.Minutes())
-	fmt.Fprintf(a.stderr, "cw: waiting for the approval, %d minutes at most (Ctrl-C stops)\n", minutes)
+	fmt.Fprintf(a.stderr, "cw: waiting for the approval by %s, %d minutes at most (Ctrl-C stops)\n", login, minutes)
 	ctx, stop := a.interrupt()
 	defer stop()
 	deadline, pause := a.clock().Add(approvalWait), approvalPoll
+	var silence string // why the last question got no answer, and since when none did
+	var since time.Time
 	for a.clock().Before(deadline) {
 		if !a.wait(ctx, pause) {
 			break
@@ -224,6 +233,11 @@ func (a *App) awaitApproval(c *platform.Client, public, login string) error {
 			fmt.Fprintln(a.stderr, "cw: approved")
 			return nil
 		}
+		why, silent := platform.NoAnswer(err)
+		if silent && silence == "" {
+			since = a.clock()
+		}
+		silence = why
 		if pause, err = approvalPause(err); err != nil && ctx.Err() == nil {
 			return err
 		}
@@ -232,8 +246,11 @@ func (a *App) awaitApproval(c *platform.Client, public, login string) error {
 		fmt.Fprintln(a.stderr, "\ncw: stopped waiting; the page can still approve this computer")
 		return errStoppedWaiting
 	}
-	return fmt.Errorf("%s did not approve this computer within %d minutes: run the command again to try once more",
-		plainLine(login), minutes)
+	if silence != "" {
+		return fmt.Errorf("%s has not answered since %s (%s): run the command again",
+			hostOf(c.Base), since.Local().Format("15:04:05"), plainLine(silence))
+	}
+	return fmt.Errorf("%s did not approve this computer within %d minutes: run the command again to try once more", login, minutes)
 }
 
 // approvalPause is how long to wait before asking again after err, or why not

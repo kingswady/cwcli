@@ -141,9 +141,10 @@ func (a *App) ssh(args []string) error {
 			"the server's cloud provider. A command after -- needs -u root: the odoo shell opens a shell only.\n"+
 			"A root certificate is mailed to the server's owners (to the operators for staff); --reason\n"+
 			"says why in that mail, and asks for a new certificate so that the mail goes out.\n\n"+
-			"cw signs in with a key of its own, made on this computer, not with one of yours. The first time,\n"+
-			"cw opens a page in the browser and waits: approve this computer there when the page shows the\n"+
-			"code cw prints. My Settings → SSH Keys lists your computers.\n\n"+
+			"cw signs in with a key of its own, made on this computer. The first time, cw opens a page in the\n"+
+			"browser and waits: approve this computer there when the page shows the code cw prints. My\n"+
+			"Settings → SSH Keys lists your computers. The ssh it starts still follows your ~/.ssh/config: when\n"+
+			"a server refuses the certificate, ssh tries a key you named there.\n\n"+
 			"The certificate lasts as long as the server's setting says (15 minutes by default); cw keeps it\n"+
 			"per server and account and asks again once it runs out, or once ssh failed with it (revoked).\n"+
 			"The token needs whoami and servers.ssh_certificate ticked; the server's sign-in log names you.\n\n"+
@@ -442,7 +443,9 @@ func validUntil(value string) time.Time {
 }
 
 // sshArgs is ssh's command line: the key and its certificate (kept names their
-// files), the platform's pin of the host key.
+// files), the platform's pin of the host key. ssh also tries a key named in
+// ~/.ssh/config. PubkeyAcceptedKeyTypes with certificates only does not stop
+// that: beside a CertificateFile it drops cw's own key too, and nothing signs.
 func sshArgs(login sshLogin, kept string, certificate sshCertificate) []string {
 	checking := "StrictHostKeyChecking=yes"
 	if len(certificate.KnownHosts) == 0 {
