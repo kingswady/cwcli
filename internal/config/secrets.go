@@ -41,15 +41,18 @@ func (s KeychainStore) Set(u, token string) (string, error) {
 	return s.Fallback.Set(u, token)
 }
 
+// Delete forgets the token wherever it is. It was in the file only for want of
+// a keychain (Set): that there is still none is no error then.
 func (s KeychainStore) Delete(u string) error {
+	_, notInFile := s.Fallback.Get(u)
 	err := keyring.Delete(keyringService, u)
 	if fileErr := s.Fallback.Delete(u); fileErr != nil {
 		return fileErr
 	}
-	if err != nil && !errors.Is(err, keyring.ErrNotFound) && !errors.Is(err, keyring.ErrUnsupportedPlatform) {
-		return fmt.Errorf("keychain: %w", err)
+	if err == nil || notInFile == nil || errors.Is(err, keyring.ErrNotFound) || errors.Is(err, keyring.ErrUnsupportedPlatform) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("keychain: %w", err)
 }
 
 // FileStore keeps tokens in a JSON file only this user can read. A Path

@@ -185,6 +185,26 @@ func TestTheKeychainFirstTheFileWhenThereIsNone(t *testing.T) {
 	}
 }
 
+// A headless box fails in its own way to have a keychain; only a token that may
+// be in one is worth an error.
+func TestATokenInTheFileIsDeletedWithoutAKeychain(t *testing.T) {
+	t.Cleanup(func() { keyring.MockInit() })
+	keyring.MockInitWithError(errors.New(`exec: "dbus-launch": executable file not found in $PATH`))
+	store := KeychainStore{Fallback: FileStore{Path: filepath.Join(t.TempDir(), "credentials.json")}}
+	if _, err := store.Set("https://a", "cwk_file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete("https://a"); err != nil {
+		t.Errorf("the file held it: %v", err)
+	}
+	if _, err := store.Get("https://a"); !errors.Is(err, ErrNoToken) {
+		t.Errorf("forgotten: %v", err)
+	}
+	if err := store.Delete("https://a"); err == nil {
+		t.Error("a keychain that cannot be asked may still hold one")
+	}
+}
+
 func TestConfigRoundTripAndPlatforms(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cw")
 	if cfg := Load(dir); cfg.URL != "" || len(cfg.Platforms) != 0 {
