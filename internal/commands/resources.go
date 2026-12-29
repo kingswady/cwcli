@@ -99,6 +99,16 @@ var namespaceField = field{key: "namespace", title: "NAMESPACE"}
 // projectField is the app's project — what an app belongs to, quicker than its name.
 var projectField = field{key: "project", title: "PROJECT", hideEmpty: true}
 
+// statusField is whether an app or a service runs, as last seen on its server;
+// STATE, beside it, is where its runs left it. An older platform sends none.
+var statusField = field{key: "status", title: "STATUS", hideEmpty: true}
+
+// statusDetail and seenDetail are the same in a detail view, and when that was.
+var (
+	statusDetail = field{key: "status", title: "Status", hideEmpty: true}
+	seenDetail   = field{key: "status_seen_at", title: "Seen", format: output.Ago, hideEmpty: true}
+)
+
 // envField is the app's environment, coloured like the dashboard.
 var envField = field{key: "environment_type", title: "ENV", hideEmpty: true}
 
@@ -123,7 +133,7 @@ var resources = []*resource{
 		columns: []field{
 			{key: "id", title: "ID"}, {key: "name", title: "NAME"}, projectField,
 			{key: "environment_type", title: "ENV"}, {key: "version", title: "VERSION"},
-			{key: "state", title: "STATE"}, {key: "server", title: "SERVER"},
+			statusField, {key: "state", title: "STATE"}, {key: "server", title: "SERVER"},
 			{key: "backup_health", title: "BACKUPS"}, {key: "updated_at", title: "UPDATED", format: output.Ago},
 			namespaceField,
 		},
@@ -131,7 +141,7 @@ var resources = []*resource{
 			{key: "id", title: "ID"}, {key: "name", title: "Name"}, {key: "namespace", title: "Namespace"},
 			{key: "project", title: "Project"}, {key: "environment", title: "Environment"},
 			{key: "environment_type", title: "Type"}, {key: "version", title: "Version"},
-			{key: "edition", title: "Edition"}, {key: "state", title: "State"},
+			{key: "edition", title: "Edition"}, statusDetail, seenDetail, {key: "state", title: "State"},
 			{key: "maintenance", title: "Maintenance", derive: onOff("maintenance"), hideEmpty: true},
 			// A platform that lists every URL (below) leaves the primary one out here.
 			{key: "url", title: "URL", derive: unlessListed("urls"), hideEmpty: true},
@@ -172,12 +182,13 @@ var resources = []*resource{
 		},
 		columns: []field{
 			{key: "id", title: "ID"}, {key: "name", title: "NAME"}, {key: "type", title: "TYPE"},
-			{key: "state", title: "STATE"}, {key: "server", title: "SERVER"}, {key: "url", title: "URL"},
+			statusField, {key: "state", title: "STATE"}, {key: "server", title: "SERVER"}, {key: "url", title: "URL"},
 			namespaceField,
 		},
 		details: []field{
 			{key: "id", title: "ID"}, {key: "name", title: "Name"}, {key: "namespace", title: "Namespace"},
-			{key: "type", title: "Type"}, {key: "app", title: "Marketplace app"}, {key: "state", title: "State"},
+			{key: "type", title: "Type"}, {key: "app", title: "Marketplace app"},
+			statusDetail, seenDetail, {key: "state", title: "State"},
 			{key: "server", title: "Server"}, {key: "url", title: "URL"},
 			{key: "platform_login", title: "Platform login"},
 		},

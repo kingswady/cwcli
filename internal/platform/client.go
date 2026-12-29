@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,6 +36,9 @@ type APIError struct {
 	Reason string
 	// RetryAfter is how long a rate-limited caller should wait (Retry-After), else 0.
 	RetryAfter time.Duration
+	// NotAPI: what answered was not the API but something in its place: a
+	// proxy's or a maintenance page, a 404 for a container that is not running.
+	NotAPI bool
 }
 
 func (e *APIError) Error() string {
@@ -63,7 +67,8 @@ func (c *Client) Get(path string, query url.Values) (json.RawMessage, error) {
 	return c.GetContext(context.Background(), path, query)
 }
 
-// GetContext is Get that gives up when ctx ends (Ctrl-C), returning ctx.Err().
+// GetContext is Get that gives up when ctx ends: Ctrl-C returns ctx.Err(), a
+// deadline a NetworkError.
 func (c *Client) GetContext(ctx context.Context, path string, query url.Values) (json.RawMessage, error) {
 	target := c.Base + "/api/v1" + path
 	if len(query) > 0 {
@@ -103,10 +108,7 @@ func (c *Client) do(ctx context.Context, method, target string, body []byte, hea
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
-		}
-		return nil, 0, &NetworkError{Base: c.Base, Err: err}
+		return nil, 0, c.unanswered(ctx, err)
 	}
 	defer resp.Body.Close()
 	if expires := resp.Header.Get("X-Token-Expires-At"); expires != "" {
@@ -117,13 +119,19 @@ func (c *Client) do(ctx context.Context, method, target string, body []byte, hea
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
-		}
-		return nil, 0, &NetworkError{Base: c.Base, Err: fmt.Errorf("reading the response: %w", err)}
+		return nil, 0, c.unanswered(ctx, fmt.Errorf("reading the response: %w", err))
 	}
 	answer, err := c.decodeAnswer(resp, data)
 	return answer, resp.StatusCode, err
+}
+
+// unanswered is what a request that broke off returns: ctx.Err() when the
+// caller stopped it, else a NetworkError, which a deadline that passed is too.
+func (c *Client) unanswered(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	return &NetworkError{Base: c.Base, Err: err}
 }
 
 func (c *Client) decodeAnswer(resp *http.Response, body []byte) (json.RawMessage, error) {
@@ -144,7 +152,9 @@ func (c *Client) decodeAnswer(resp *http.Response, body []byte) (json.RawMessage
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, &APIError{Status: resp.StatusCode, Code: "bad_response", Message: notTheAPI(c.Base, resp.StatusCode)}
+		return nil, &APIError{
+			Status: resp.StatusCode, Code: "bad_response", Message: notTheAPI(c.Base, resp.StatusCode), NotAPI: true,
+		}
 	}
 	if envelope.Error != nil {
 		return nil, &APIError{
@@ -153,7 +163,10 @@ func (c *Client) decodeAnswer(resp *http.Response, body []byte) (json.RawMessage
 		}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		return nil, &APIError{Status: resp.StatusCode, Code: "http_error", Message: fmt.Sprintf("HTTP %d from %s", resp.StatusCode, c.Base)}
+		// JSON, but no refusal of the API's: those carry its error.
+		return nil, &APIError{
+			Status: resp.StatusCode, Code: "http_error", Message: fmt.Sprintf("HTTP %d from %s", resp.StatusCode, c.Base), NotAPI: true,
+		}
 	}
 	return envelope.Data, nil
 }
@@ -178,6 +191,40 @@ type NetworkError struct {
 
 func (e *NetworkError) Error() string { return fmt.Sprintf("cannot reach %s: %v", e.Base, e.Err) }
 func (e *NetworkError) Unwrap() error { return e.Err }
+
+// why is the reason without the request it was: "timed out", or
+// "dial tcp 192.0.2.1:443: connect: connection refused".
+func (e *NetworkError) why() string {
+	var timeout interface{ Timeout() bool }
+	if errors.As(e.Err, &timeout) && timeout.Timeout() {
+		return "timed out"
+	}
+	var request *url.Error
+	if errors.As(e.Err, &request) {
+		return request.Err.Error()
+	}
+	return e.Err.Error()
+}
+
+// NoAnswer says whether err means that the platform did not answer, and why in
+// a few words ("HTTP 503"): the request got no answer at all, or what answered
+// was not the API, or the API broke down over it (internal_error: it decided
+// nothing). A refusal in the API's own JSON is an answer whatever its status,
+// and so is a redirect.
+func NoAnswer(err error) (why string, silent bool) {
+	var network *NetworkError
+	if errors.As(err, &network) {
+		return network.why(), true
+	}
+	var other *APIError
+	if !errors.As(err, &other) || !other.NotAPI && other.Code != "internal_error" {
+		return "", false
+	}
+	if other.Status < http.StatusInternalServerError {
+		return fmt.Sprintf("HTTP %d, not from its API", other.Status), true
+	}
+	return fmt.Sprintf("HTTP %d", other.Status), true
+}
 
 // Decode reads JSON numbers as json.Number so ids print as integers.
 func Decode(raw json.RawMessage, out any) error {

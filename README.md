@@ -124,6 +124,10 @@ as the dashboard's Check status does (one check a backup every 20 seconds). A sc
 
 A run that failed but will be retried automatically shows as `retrying`, not `error`: it has not failed yet.
 
+STATUS says whether an app or installer runs, as last seen on its server (`online`, `off`, `asleep` or `standby`
+when off on purpose, `unknown` when it was not seen for 30 minutes); STATE says where its runs left it: `deploy`
+also when its last update failed and changed nothing, which `cw runs list` shows.
+
 ## Restore points
 
 ```bash
@@ -302,10 +306,34 @@ email (it needs `-u root` and a platform that takes reasons), and always asks fo
 email goes out. A certificate lasts as long as the server's setting says (15 minutes by default); cw keeps it per
 server and account and asks again once it runs out. When ssh fails with a kept certificate (a revoked one is
 refused until it runs out, and ssh says only "Permission denied"), cw lets it go: run the command again for a new
-one. (Before cw 0.18.0 this was `cw ssh`, which signed in as root.)
+one. While the platform does not answer, cw still uses it where there is no other way in. (Before cw 0.18.0 this was `cw ssh`, which signed in as root.)
 
 The key is `--key`, else the path in `CW_SERVER_SSH_<server id>` (the id `cw servers` lists), else the path in
 `CW_SERVER_SSH`. The token needs `servers.ssh_certificate` ticked.
+
+### When the platform does not answer
+
+A certificate is signed per sign-in, so there is none to be had while the platform is down. For that time you can
+link your key to a server (My Settings → SSH Keys): the server then takes the key itself, for root only, until
+you remove it or the end you chose while linking has come. Whoever may ask for root there may link one.
+
+| The platform                                                                   | What `cw servers ssh` does                                                |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| signs a certificate                                                            | signs in with it                                                          |
+| does not answer: no connection, silent for 15 seconds, or a page not its API's | signs in with a certificate it kept, else (`-u root`) with the linked key |
+| breaks down over the request (HTTP 500)                                        | the same                                                                  |
+| refuses                                                                        | stops; the linked key is not tried                                        |
+
+With each new certificate the platform also tells cw which servers hold the key; cw keeps that list, and says when
+a server is new on it: "your key is linked to web-1". So after linking, sign in with cw until it says so: at the
+latest when the certificate it keeps has run out, or at once with `-u root --reason "linked my key"`, which always
+asks for a new one. Without the platform, a server is found by its id or name in that list (one that is not linked
+by its id only, while cw keeps a certificate for it), and its host key is checked against the one the platform
+gave. Without `-u root` cw does not use the linked key and says to add it; `--reason` reaches nobody.
+
+When the key you sign in with could be linked to the server, cw asks once whether to open the page for it, and
+again when the link is about to end. Without an answer within 10 seconds it signs in as before. It does not ask in
+a script or with a command after `--`; on Windows it prints the address instead. `cw apps ssh` has no such way in.
 
 ### An app's shell
 

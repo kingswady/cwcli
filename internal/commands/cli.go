@@ -62,6 +62,11 @@ type App struct {
 	flagsDefined func(*flag.FlagSet)
 	// sshRunner, when set, runs the ssh of cw servers ssh and cw apps ssh instead of the real one (tests).
 	sshRunner func(args []string) error
+	// askLine asks one question on the terminal and waits for a whole line;
+	// asked is false when it did not ask. nil where cw cannot wait like that.
+	askLine func(question string, wait time.Duration) (line string, asked bool)
+	// openBrowser opens an address with the system's opener.
+	openBrowser func(address string) error
 	// keygenRunner, when set, derives a public key instead of ssh-keygen (tests).
 	keygenRunner func(key string) (string, error)
 }
@@ -97,6 +102,8 @@ func New(version string) *App {
 		uploadClient: upload.NewHTTPClient(),
 		executable:   selfupdate.ExecutablePath,
 		clock:        time.Now,
+		askLine:      lineAsker(int(os.Stdin.Fd()), os.Stderr),
+		openBrowser:  openBrowser,
 	}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		a.readSecret = func(prompt string) (string, error) { return readHidden(fd, a.stderr, prompt) }

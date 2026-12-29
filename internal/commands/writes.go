@@ -137,10 +137,18 @@ func newKey() string {
 // waited out, a lost connection asked again — the platform answers a repeat of
 // the key with its first answer and acts once.
 func (a *App) postWrite(c *platform.Client, path string, body map[string]any) (json.RawMessage, int, error) {
+	return a.postWriteWithin(c, path, body, 0)
+}
+
+// postWriteWithin is postWrite that gives up on a platform silent for patience,
+// asking again included; with 0 only the client's own timeout ends an attempt.
+func (a *App) postWriteWithin(c *platform.Client, path string, body map[string]any, patience time.Duration) (json.RawMessage, int, error) {
 	key := newKey()
+	ctx, stop := patient(patience)
+	defer func() { stop() }()
 	for attempt := 1; ; attempt++ {
-		raw, status, err := c.Post(context.Background(), path, body, key)
-		if err == nil || attempt == writeAttempts {
+		raw, status, err := c.Post(ctx, path, body, key)
+		if err == nil || attempt == writeAttempts || ctx.Err() != nil {
 			return raw, status, err
 		}
 		var refused *platform.APIError
@@ -150,13 +158,24 @@ func (a *App) postWrite(c *platform.Client, path string, body map[string]any) (j
 			pause := max(refused.RetryAfter, time.Second)
 			fmt.Fprintf(a.stderr, "cw: %s — trying again in %s\n", output.Clean(refused.Message), pause)
 			a.wait(context.Background(), pause)
+			// It answered: how long it is silent counts from here.
+			stop()
+			ctx, stop = patient(patience)
 		case errors.As(err, &network):
 			fmt.Fprintf(a.stderr, "cw: %s — trying again\n", output.Clean(err.Error()))
-			a.wait(context.Background(), 2*time.Second)
+			a.wait(ctx, 2*time.Second)
 		default:
 			return raw, status, err
 		}
 	}
+}
+
+// patient is a context that ends after patience, or never with 0.
+func patient(patience time.Duration) (context.Context, context.CancelFunc) {
+	if patience == 0 {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithTimeout(context.Background(), patience)
 }
 
 // retryReasons say why the platform refused a retry, in a sentence.
