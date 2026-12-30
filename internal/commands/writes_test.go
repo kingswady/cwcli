@@ -46,6 +46,8 @@ type writeAPI struct {
 	answers map[string][]answer
 	served  map[string]int
 	posts   []post
+	// seen is every request as "METHOD /path?query body".
+	seen []string
 }
 
 func newWriteAPI(t *testing.T, answers map[string][]answer) (*httptest.Server, *writeAPI) {
@@ -60,9 +62,10 @@ func (api *writeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	api.mu.Lock()
 	defer api.mu.Unlock()
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+	raw, _ := io.ReadAll(r.Body)
+	api.seen = append(api.seen, r.Method+" "+strings.TrimPrefix(r.URL.RequestURI(), "/api/v1")+" "+string(raw))
 	if r.Method == http.MethodPost {
 		var body map[string]any
-		raw, _ := io.ReadAll(r.Body)
 		json.Unmarshal(raw, &body)
 		api.posts = append(api.posts, post{path: path, key: r.Header.Get("Idempotency-Key"), body: body})
 	}

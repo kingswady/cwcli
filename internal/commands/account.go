@@ -22,6 +22,8 @@ type whoamiData struct {
 		Name  string `json:"name"`
 		Code  string `json:"code"`
 		Level string `json:"level"`
+		// VPNFile names the namespace's VPN file (vpn.go); "" from a platform before it.
+		VPNFile string `json:"vpn_file"`
 	} `json:"namespaces"`
 	// Computers are the caller's computers cw may sign in from (computer.go);
 	// nil from a platform before them.

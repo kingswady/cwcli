@@ -204,7 +204,7 @@ func stateColor(state string) string {
 	switch {
 	case strings.HasSuffix(state, "-queue"):
 		return Cyan
-	case state == "deploy" || state == "done" || state == "successful":
+	case state == "deploy" || state == "done" || state == "successful" || state == "active":
 		return Green
 	case state == "running" || state == "partial" || state == "starting" || state == "started" || state == "queued":
 		return Cyan
@@ -212,7 +212,8 @@ func stateColor(state string) string {
 		return Yellow
 	case state == "error" || state == "failed" || state == "timeout" || state == "interrupted" || state == "delete":
 		return Red
-	case state == "draft" || state == "idle" || state == "cancel" || state == "canceled" || state == "disabled":
+	case state == "draft" || state == "idle" || state == "cancel" || state == "canceled" || state == "disabled" ||
+		state == "removed":
 		return Dim
 	}
 	return ""

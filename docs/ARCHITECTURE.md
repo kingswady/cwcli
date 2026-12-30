@@ -16,7 +16,7 @@ cmd/cw                    entry point: builds commands.App with the version, run
 
 | Package      | Owns                                                                                     | May import                          |
 | ------------ | ---------------------------------------------------------------------------------------- | ----------------------------------- |
-| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `ssh` + `computer` + `linked` + `question_*` + `appshell`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
+| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `ssh` + `computer` + `linked` + `question_*` + `appshell`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `vpn`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
 | `mcpbridge`  | `Bridge`: forwards an AI client's messages with the MCP headers the platform checks; runs a change's confirmation for a 2025 client (`confirm.go`) | — |
 | `selfupdate` | `LatestTag`, `Fetch`, `ReplaceExecutable`, `Newer`                                         | `platform`                          |
 | `upload`     | `Target.Status`/`Put`/`Cancel` (no token: the URL's signature is the credential), `Refused`, `NetworkError`, `CheckURL` (https only off this machine), `NewHTTPClient` (no total timeout; a stalled write fails) | `platform` |
@@ -99,6 +99,18 @@ cmd/cw                    entry point: builds commands.App with the version, run
   (and per token, by a mark of it: an answer names the servers of its token's namespaces only),
   `ssh/link-answers.json` what was asked. The question waits in `question_unix.go`, with poll and in the
   terminal's own mode: nothing typed for ssh is read, and nothing is asked where that cannot be done.
+- **The VPN** — `commands/vpn.go`. `cw vpn add` asks `/whoami` for the namespace (named, or the token's only
+  one) and its `vpn_file`, the file's name, taken only when it is a WireGuard interface name (`fileTunnel`); a key
+  already there is refused without `--force` (`keptAlready`). It makes the X25519 pair with `crypto/ecdh`
+  (clamped, as `wg genkey` does), posts only its public half (`vpn.devices.add`, through `postWrite`), and writes
+  `vpn/<host>/<tunnel>.key` and `.conf` through `config.WritePrivate` once the answer's `filename` is the one whoami
+  gave. `<host>` is the platform's (`hostFileName`, as cw's own SSH key is named), so a copy of a platform, whose
+  namespaces have the same codes, keeps its keys apart. `withPrivateKey` puts `PrivateKey = …` right after the first
+  `[Interface]` and refuses a file that sets a key, or a command wg-quick runs as root (PreUp, PostUp, PreDown,
+  PostDown). Which key kept here is which namespace's is the platform's answer: the device of `vpn.devices` whose
+  `public_key` is one of them (`localKeys`, `deviceHere`); cw keeps no list of its own. A token without one of the
+  four functions is told all four (`vpnRefusal`). `vpn` is a group with no command of its own: `firstWords` offers
+  it to Tab.
 - **A name lookup** — `resolveID` in `commands/resources.go`, the one place a name becomes an id. It asks the
   list with the lookup's `scope` (namespace, `--all`, the filters given) and, where the resource has a
   `nameSearch` parameter (apps: `search`), only for the names containing it; it keeps the exact matches, any

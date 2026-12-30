@@ -2,7 +2,8 @@
 
 `cw` reads your projects, apps, servers, installed services, backups, restore points and runs through the
 platform's customer API, and backs an app up, restarts it or retries a failed run when you ask it to (see
-[Changes](#changes)). Nothing else it does changes anything.
+[Changes](#changes)), and puts this computer on your servers' VPN ([VPN](#vpn)). Nothing else it does changes
+anything.
 
 ## Install
 
@@ -377,6 +378,38 @@ same way, on a computer you approved. It takes Developer Plus outside production
 production. The certificate opens that shell only, so a command after `--` is refused. cw keeps it per app and mode
 for as long as the app's server's setting says. The token needs `whoami`, `apps.get` and `apps.ssh_certificate`
 ticked.
+
+## VPN
+
+```bash
+cw vpn add                        # this computer on the namespace's VPN: a key made here, its file written
+cw vpn add --namespace acme --name "work laptop"
+cw vpn config                     # its file again: servers added, or ones you may sign in to now
+cw vpn list                       # your devices; * marks the ones whose key is on this computer
+cw vpn remove laptop              # take a device off the VPN (--yes from a script)
+```
+
+A namespace's servers run WireGuard, and each person reaches the ones they may sign in to. `cw vpn add` makes a
+key pair on this computer, sends its public half, and writes the namespace's file into cw's folder, one folder per
+platform (`~/.config/cw/vpn/www.cloudwady.com/` on Linux, `~/Library/Application Support/cw/vpn/www.cloudwady.com/`
+on macOS), with the private key beside it, both readable by you only. The file lists the servers, each at its VPN
+address, and is named for the tunnel it makes: the namespace's code, or where that is longer than WireGuard's 15
+characters, the code cut with the namespace's number after it. cw runs no tunnel: bring it up with
+`sudo wg-quick up <file>`, or import the file into the WireGuard app. The servers take a new device within a few
+minutes.
+
+The private key never leaves this computer; the platform keeps the public one only, so a lost file is a new
+device. Once cw keeps a key where the namespace's goes, `cw vpn add` refuses a second one unless `--force`, which
+replaces it (the old key's device stays until you remove it). A server added to the namespace, or a grant given,
+changes the file: `cw vpn config` writes it again with the key kept here and says which servers it adds or takes
+away; a tunnel that is up keeps the old ones until you restart it or apply the file with `wg syncconf`.
+`cw vpn remove` asks first; removing this computer's device deletes its key and file here too, so take its tunnel
+down before. cw writes no file that sets a command for wg-quick to run (`PostUp` and the like).
+
+The VPN is the way to a server's SSH; the certificate still decides who signs in, so `cw servers ssh` and
+`cw apps ssh` work as before. Without `--namespace`, `cw vpn add` takes the token's only namespace. The token
+needs `whoami` (it names the namespace's file), `vpn.devices`, `vpn.devices.add`, `vpn.devices.remove` and
+`vpn.config` ticked.
 
 ## AI agents (MCP)
 

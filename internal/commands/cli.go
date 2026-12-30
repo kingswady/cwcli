@@ -287,6 +287,8 @@ func (a *App) dispatch(name string, rest []string) int {
 		return a.exit(a.backup(rest))
 	case "restart":
 		return a.exit(a.restart(rest))
+	case "vpn":
+		return a.exit(a.vpn(rest))
 	}
 	if name == "runs" && len(rest) > 0 && rest[0] == "retry" {
 		return a.exit(a.runsRetry(rest[1:]))
@@ -389,6 +391,12 @@ Change (asks first; --yes from a script; the token needs the function ticked)
 Sign in
   servers ssh     A server's shell, as you   cw servers ssh <server> [-u root] [-- command]: odoo; root on request
   apps ssh        An app's shell, as you     cw apps ssh <app> [--shell]: bash in its container, or Odoo's shell
+
+VPN (WireGuard to your servers' SSH: cw writes the file, wg-quick or the WireGuard app brings it up)
+  vpn add         This computer on the VPN   cw vpn add [--namespace code]: a key made here, a file per namespace
+  vpn config      Its file, as it is now     cw vpn config [--namespace code]: servers added or taken away
+  vpn list        Your VPN devices           cw vpn list [--all]: * marks the ones whose key is here
+  vpn remove      Take a device off the VPN  cw vpn remove <device> [--yes]
 
 AI agents
   mcp             Serve the platform's tools to an AI client (stdio): claude mcp add -s user cloudwady -- cw mcp
