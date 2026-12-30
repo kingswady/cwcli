@@ -15,11 +15,11 @@ const (
 	shellServer = "srv_3h8c2w6yrdne"
 )
 
-// shellAppRecord is shop as apps.get answers it: on web-1, whose id names the key.
+// shellAppRecord is shop as apps.get answers it.
 func shellAppRecord() record {
 	return record{
 		"id": shellApp, "name": "shop", "project": "Shop", "environment_type": "staging",
-		"server": "web-1", "server_id": shellServer,
+		"server": "web-1",
 	}
 }
 
@@ -42,7 +42,7 @@ func appShellPlatform(t *testing.T, app record, asked *[]string, answer func(w h
 			json.NewEncoder(w).Encode(map[string]any{"data": app})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/apps/"+shellApp+"/ssh-certificate"):
 			var body map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["public_key"] != publicKey || len(body) != 2 {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["public_key"] != ownPublic || len(body) != 2 {
 				t.Errorf("body %v %v: the public key and the mode, nothing else", body, err)
 			}
 			if r.Header.Get("Idempotency-Key") == "" {
@@ -77,9 +77,9 @@ func appShellCommandLine(h *harness, mode string) string {
 	kept := filepath.Join(h.app.configDir, "ssh", "app-"+shellApp+"-"+mode)
 	return strings.Join([]string{
 		"-t",
-		"-i", filepath.Join(h.env["HOME"], ".ssh", "id_ed25519"),
-		"-o", `CertificateFile="` + kept + `-cert.pub"`,
+		"-i", kept,
 		"-o", "IdentitiesOnly=yes",
+		"-o", "PubkeyAcceptedKeyTypes=ssh-ed25519-cert-v01@openssh.com",
 		"-o", `UserKnownHostsFile="` + kept + `-known_hosts"`,
 		"-o", "StrictHostKeyChecking=yes",
 		"-p", "2222", "appshell@192.0.2.9",
@@ -157,26 +157,13 @@ func TestAppShellLetsAKeptCertificateGoWhenSSHFails(t *testing.T) {
 	}
 }
 
-// The key is the one named for the app's server, which apps.get says.
-func TestAppShellSignsInWithItsServersKey(t *testing.T) {
+// An app has no way in without the platform, so there is no key to name.
+func TestAppShellTakesNoKey(t *testing.T) {
 	var asked []string
 	h, ran := sshHarness(t, appShellPlatform(t, shellAppRecord(), &asked, signingShells(inAnHour())))
-	work := filepath.Join(h.env["HOME"], ".ssh", "work")
-	if err := os.WriteFile(work+".pub", []byte(publicKey+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	h.env["CW_SERVER_SSH_"+shellServer] = work
-	if code := h.run("apps", "ssh", "shop"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.stderr)
-	}
-	if (*ran)[2] != work {
-		t.Errorf("ssh %v: the key of the app's server comes before CW_SERVER_SSH", *ran)
-	}
-	delete(h.env, "CW_SERVER_SSH_"+shellServer)
-	delete(h.env, "CW_SERVER_SSH")
-	want := "no SSH key named for " + shellServer + ": set CW_SERVER_SSH_" + shellServer + " (this server)"
-	if code := h.run("apps", "ssh", "shop", "--shell"); code != 1 || len(asked) != 1 || !strings.Contains(h.stderr.String(), want) {
-		t.Errorf("exit %d, %d requests: %s", code, len(asked), h.stderr)
+	stopped(t, h, h.run("apps", "ssh", "shop", "--key", "/nowhere"), ran, "flag provided but not defined: -key")
+	if code := h.run("apps", "ssh", "shop"); code != 0 || len(h.keygen.readOutside(h)) != 0 {
+		t.Errorf("exit %d, read %q", code, h.keygen.readOutside(h))
 	}
 }
 
@@ -198,31 +185,26 @@ func TestAppShellRefusesACommand(t *testing.T) {
 // A platform without app shells says so through each of its answers, and cw
 // says it needs a newer version: nothing is kept, ssh never runs.
 func TestAppShellNeedsAPlatformWithAppShells(t *testing.T) {
-	withoutServerID := shellAppRecord()
-	delete(withoutServerID, "server_id")
-	newer := "does not offer cw apps ssh yet — it needs a newer platform version"
 	cases := []struct {
 		name   string
-		app    record
 		answer func(http.ResponseWriter, string)
-		asked  int
 		want   string
 	}{
-		{"apps.get without the server's id", withoutServerID, nil, 0, newer},
-		{"no such function", shellAppRecord(),
-			refusingShells(http.StatusNotFound, "not_found", "No API function at /apps/"+shellApp+"/ssh-certificate"), 1, newer},
-		{"a certificate that is no app shell", shellAppRecord(), func(w http.ResponseWriter, _ string) {
+		{"no such function",
+			refusingShells(http.StatusNotFound, "not_found", "No API function at /apps/"+shellApp+"/ssh-certificate"),
+			"does not offer cw apps ssh yet — it needs a newer platform version"},
+		{"a certificate that is no app shell", func(w http.ResponseWriter, _ string) {
 			json.NewEncoder(w).Encode(map[string]any{"data": certificateAnswer("odoo", inAnHour())})
-		}, 1, "did not sign a certificate for the shell of an app — it needs a newer platform version; cw did not sign in"},
-		{"another mode", shellAppRecord(), func(w http.ResponseWriter, _ string) {
+		}, "did not sign a certificate for the shell of an app — it needs a newer platform version; cw did not sign in"},
+		{"another mode", func(w http.ResponseWriter, _ string) {
 			json.NewEncoder(w).Encode(map[string]any{"data": shellAnswer("odoo", inAnHour())})
-		}, 1, "did not sign a certificate for the shell of an app"},
+		}, "did not sign a certificate for the shell of an app"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked []string
-			h, ran := sshHarness(t, appShellPlatform(t, tc.app, &asked, tc.answer))
-			if code := h.run("apps", "ssh", "shop"); code != 1 || *ran != nil || len(asked) != tc.asked {
+			h, ran := sshHarness(t, appShellPlatform(t, shellAppRecord(), &asked, tc.answer))
+			if code := h.run("apps", "ssh", "shop"); code != 1 || *ran != nil || len(asked) != 1 {
 				t.Fatalf("exit %d, ssh %v, %d requests: %s", code, *ran, len(asked), h.stderr)
 			}
 			if !strings.Contains(h.stderr.String(), tc.want) {
@@ -235,21 +217,8 @@ func TestAppShellNeedsAPlatformWithAppShells(t *testing.T) {
 	}
 }
 
-func TestAppShellOnNoServer(t *testing.T) {
-	app := shellAppRecord()
-	app["server_id"] = nil
-	var asked []string
-	h, ran := sshHarness(t, appShellPlatform(t, app, &asked, nil))
-	if code := h.run("apps", "ssh", "shop"); code != 1 || *ran != nil || len(asked) != 0 {
-		t.Fatalf("exit %d, ssh %v, %d requests", code, *ran, len(asked))
-	}
-	if want := "cw: shop runs on no server: it has no shell to open\n"; h.stderr.String() != want {
-		t.Errorf("stderr %q, want %q", h.stderr, want)
-	}
-}
-
-// A 403 does not say whether the level or the key failed: cw names both on a
-// line after the platform's words. A 400 carries its reason, printed as it comes.
+// A 403 for a computer the platform knows is the level: cw says which it takes
+// on a line after the platform's words. A 400 carries its reason, printed as it comes.
 func TestAppShellSaysWhatItTakesWhenRefused(t *testing.T) {
 	reason := "web-1's app shell is not ready: Harden Server sets it up."
 	cases := []struct {
@@ -259,14 +228,14 @@ func TestAppShellSaysWhatItTakesWhenRefused(t *testing.T) {
 		want   string
 	}{
 		{"403", refusingShells(http.StatusForbidden, "access_denied", "Access denied"), 1,
-			"cw: Access denied\nan app's shell takes Developer Plus outside production, Maintainer or Admin on production; " +
-				"your key must also be in My Settings → SSH Keys\n"},
+			"cw: Access denied\nan app's shell takes Developer Plus outside production, Maintainer or Admin on production\n"},
 		{"400", refusingShells(http.StatusBadRequest, "invalid_request", reason), 2, "cw: " + reason + "\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked []string
-			h, ran := sshHarness(t, appShellPlatform(t, shellAppRecord(), &asked, tc.answer))
+			server := appShellPlatform(t, shellAppRecord(), &asked, tc.answer)
+			h, ran := sshHarness(t, knowing(server, map[string]any{"approved": []string{fingerprint(ownPublic)}}))
 			if code := h.run("apps", "ssh", "shop"); code != tc.code || *ran != nil {
 				t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
 			}

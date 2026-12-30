@@ -59,6 +59,7 @@ func TestTabOffersOnlyWhatFits(t *testing.T) {
 		{[]string{"apps", "--json", "sh"}, "show"}, // --json takes no value
 		{[]string{"apps", "--project", "x", ""}, "show ssh update update-base-image update-modules"}, // --project does
 		{[]string{"nope", "--"}, ""},
+		{[]string{"apps", "ssh", "shop", "--k"}, ""}, // an app has no way in with a key
 	}
 	for _, c := range cases {
 		if got := strings.Join(complete(t, c.words...), " "); got != c.want {

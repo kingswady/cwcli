@@ -25,12 +25,13 @@ func inDays(days int) string {
 // soonOver is an end within a minute: a certificate that is asked for again each time.
 func soonOver() string { return time.Now().UTC().Add(30 * time.Second).Format("2006-01-02 15:04:05") }
 
-// linkedWeb is web-1 as the platform's linked_servers says it, changed by edits (key, value, …).
+// linkedWeb is web-1 as the platform's linked_servers says it, holding the
+// person's key laptop, changed by edits (key, value, …).
 func linkedWeb(edits ...any) map[string]any {
 	server := map[string]any{
 		"id": "41", "name": "web-1", "host": "192.0.2.9", "port": 2222,
 		"known_hosts": []string{"[192.0.2.9]:2222 ssh-ed25519 AAAAHOST"},
-		"valid_until": inDays(90),
+		"valid_until": inDays(90), "public_key": publicKey, "key_name": "laptop",
 	}
 	for i := 0; i < len(edits); i += 2 {
 		server[edits[i].(string)] = edits[i+1]
@@ -335,7 +336,7 @@ func TestAKeptCertificateWithoutAHostKeyIsNotUsedUnanswered(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb())
 	h, ran := signedIn(t, p)
 	kept, _ := json.Marshal(map[string]any{
-		"valid_before": inAnHour(), "user": "root", "host": "192.0.2.9", "port": 2222, "public_key": publicKey,
+		"valid_before": inAnHour(), "user": "root", "host": "192.0.2.9", "port": 2222, "public_key": ownPublic,
 	})
 	if err := os.WriteFile(filepath.Join(sshFolder(h), "41-root.json"), kept, 0o600); err != nil {
 		t.Fatal(err)
@@ -355,13 +356,13 @@ func TestWithoutAUsableLinkCwStopsAndSaysWhy(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"not linked, by id", nil, []string{"41"}, "41 is not linked to your key, as far as cw knows"},
-		{"not linked, by name", nil, []string{"web-1"}, "web-1 is not linked to your key, as far as cw knows"},
+		{"not linked, by id", nil, []string{"41"}, "41 is linked to no key of yours, as far as cw knows"},
+		{"not linked, by name", nil, []string{"web-1"}, "web-1 is linked to no key of yours, as far as cw knows"},
 		{"another server is", []map[string]any{linkedWeb("id", "42", "name", "db-1")}, []string{"web-1"},
-			"web-1 is not linked to your key, as far as cw knows; linked are db-1 (42)\n"},
+			"web-1 is linked to no key of yours, as far as cw knows; linked are db-1 (42)\n"},
 		// The platform takes a server's number too, and names it by its id only.
 		{"by its number", []map[string]any{linkedWeb("id", "srv_7k2m9xq4pzta")}, []string{"41"},
-			"41 is not linked to your key, as far as cw knows; linked are web-1 (srv_7k2m9xq4pzta)\n"},
+			"41 is linked to no key of yours, as far as cw knows; linked are web-1 (srv_7k2m9xq4pzta)\n"},
 		{"ended", []map[string]any{linkedWeb("valid_until", ended)}, []string{"web-1"},
 			"your key's link to web-1 ended " + ended + " UTC"},
 		{"no readable end", []map[string]any{linkedWeb("valid_until", "soon")}, []string{"web-1"}, "your key's link to web-1 ended soon UTC"},
@@ -381,7 +382,7 @@ func TestWithoutAUsableLinkCwStopsAndSaysWhy(t *testing.T) {
 		{"a port that is none", []map[string]any{linkedWeb("port", -2)}, []string{"41"}, `web-1: cw does not sign in to "root@192.0.2.9" on port -2`},
 		{"a port too high", []map[string]any{linkedWeb("port", 65536)}, []string{"41"}, `web-1: cw does not sign in to "root@192.0.2.9" on port 65536`},
 		{"an id that is a path", []map[string]any{linkedWeb("id", "../../x")}, []string{"web-1"},
-			"web-1 is not linked to your key, as far as cw knows"},
+			"web-1 is linked to no key of yours, as far as cw knows"},
 	}
 	for _, tc := range cases {
 		for _, account := range []string{"odoo", "root"} {
@@ -401,11 +402,12 @@ func TestALinkedKeyOpensNoOdooShell(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			p := newLinkedPlatform(t, linkedWeb())
 			h, ran := signedIn(t, p)
+			os.Remove(filepath.Join(h.env["HOME"], ".ssh", "id_ed25519.pub")) // so that reading the key asks ssh-keygen
 			p.outage = page(503)
 			stopped(t, h, h.run(append([]string{"servers", "ssh"}, args...)...), ran,
 				"(HTTP 503 from the proxy in front of it) — try again in a minute\nyour key is linked to web-1 for root only: add -u root\n")
-			if strings.Contains(h.stderr.String(), "signing in") {
-				t.Errorf("stderr %q", h.stderr)
+			if read := h.keygen.readOutside(h); len(read) != 0 || strings.Contains(h.stderr.String(), "signing in") {
+				t.Errorf("read %q, stderr %q", read, h.stderr)
 			}
 		})
 	}
@@ -429,8 +431,123 @@ func TestAnotherKeyIsNotTheLinkedOne(t *testing.T) {
 	if err := os.WriteFile(desk+".pub", []byte(otherKey+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stopped(t, h, h.run("servers", "ssh", "web-1", "--key", desk), ran,
-		"web-1 is linked to another key of yours, not to "+desk+": name that one with --key")
+	stopped(t, h, h.run("servers", "ssh", "web-1", "-u", "root", "--key", desk), ran,
+		`web-1 is linked to your key "laptop", not to `+desk+": name that one with --key")
+}
+
+// Down, and no key named: cw says which one is linked, and how to name it.
+func TestWithoutANamedKeyCwSaysWhichIsLinked(t *testing.T) {
+	desk := []any{"public_key", otherKey, "key_name", "desk"}
+	ended := inDays(-1)
+	for name, tc := range map[string]struct {
+		held    []map[string]any
+		account string
+		want    string
+	}{
+		"as root": {[]map[string]any{linkedWeb()}, "root",
+			"\nweb-1 is linked to your key \"laptop\": pass --key with its path, or set CW_SERVER_SSH to it\n"},
+		"as odoo": {[]map[string]any{linkedWeb()}, "odoo",
+			"pass --key with its path, or set CW_SERVER_SSH to it, and add -u root: a linked key opens root only\n"},
+		"two keys": {[]map[string]any{linkedWeb(), linkedWeb(desk...)}, "root",
+			`web-1 is linked to your key "laptop" or your key "desk": pass --key`},
+		"one of them ended": {[]map[string]any{linkedWeb("valid_until", ended), linkedWeb(desk...)}, "root",
+			`web-1 is linked to your key "desk": pass --key`},
+		"ended":  {[]map[string]any{linkedWeb("valid_until", ended)}, "odoo", "your key's link to web-1 ended " + ended + " UTC\n"},
+		"unkept": {nil, "root", "41 is linked to no key of yours, as far as cw knows\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newLinkedPlatform(t, tc.held...)
+			h, ran := signedIn(t, p)
+			delete(h.env, "CW_SERVER_SSH")
+			p.outage = page(503)
+			stopped(t, h, h.run("servers", "ssh", "41", "-u", tc.account), ran, tc.want)
+			if read := h.keygen.readOutside(h); len(read) != 0 {
+				t.Errorf("read %q", read)
+			}
+		})
+	}
+}
+
+// The key --key names, or a variable for this server or every one, is read
+// now: from its .pub, else (copied over, from a password manager) by ssh-keygen -y.
+func TestTheLinkedKeyIsTheOneNamed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, flag string
+		pub       bool
+	}{
+		"--key":                  {"", "desk", true},
+		"--key before variables": {"CW_SERVER_SSH_41", "desk", true},
+		"this server's":          {"CW_SERVER_SSH_41", "", true},
+		"without its .pub":       {"CW_SERVER_SSH_41", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newLinkedPlatform(t, linkedWeb("public_key", madeKey(9)))
+			h, ran := signedIn(t, p)
+			p.outage = page(503)
+			folder := filepath.Join(h.env["HOME"], ".ssh")
+			desk := filepath.Join(folder, "desk")
+			if err := os.WriteFile(desk, []byte("PRIVATE 9."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pub {
+				os.WriteFile(desk+".pub", []byte(madeKey(9)+" me@desk\n"), 0o644)
+			}
+			args := []string{"servers", "ssh", "41", "-u", "root"}
+			if tc.env != "" {
+				h.env[tc.env] = desk
+			}
+			if tc.flag != "" {
+				h.env[tc.env] = filepath.Join(folder, "nothing")
+				args = append(args, "--key", "~/.ssh/"+tc.flag)
+			}
+			if code := h.run(args...); code != 0 || (*ran)[1] != desk || (*ran)[len(*ran)-1] != "root@192.0.2.9" {
+				t.Fatalf("exit %d, ssh %v: %s", code, *ran, h.stderr)
+			}
+			if said := strings.Contains(h.stderr.String(), "no desk.pub, so its public key came from ssh-keygen -y"); said == tc.pub {
+				t.Errorf("stderr %q", h.stderr)
+			}
+		})
+	}
+}
+
+// Only when both ways fail does cw stop, and it names both, and what named the key.
+func TestALinkedKeyThatCannotBeReadIsNamed(t *testing.T) {
+	for _, named := range []string{"--key", "CW_SERVER_SSH_41"} {
+		t.Run(named, func(t *testing.T) {
+			p := newLinkedPlatform(t, linkedWeb())
+			h, ran := signedIn(t, p)
+			p.outage = page(503)
+			key := filepath.Join(h.env["HOME"], ".ssh", "mykey")
+			h.app.keygenRunner = func(args ...string) (string, error) {
+				if args[len(args)-1] == key {
+					return "", errors.New("incorrect passphrase")
+				}
+				return h.keygen.run(args...)
+			}
+			args := []string{"servers", "ssh", "41", "-u", "root"}
+			if named == "--key" {
+				args = append(args, "--key", key)
+			} else {
+				h.env[named] = key
+			}
+			stopped(t, h, h.run(args...), ran,
+				named+": no public key", "no mykey.pub", "ssh-keygen -y could not read the key (incorrect passphrase)")
+		})
+	}
+}
+
+// Down from the start: nothing of cw's own is there, and none is made.
+func TestTheLinkedKeyNeedsNoKeyOfCws(t *testing.T) {
+	p := newLinkedPlatform(t, linkedWeb())
+	h, ran := signedIn(t, p)
+	os.Remove(ownKeyFile(h))
+	p.outage = page(503)
+	if code := h.run("servers", "ssh", "web-1", "-u", "root"); code != 0 || strings.Join(*ran, " ") != linkedCommandLine(h) {
+		t.Errorf("exit %d, ssh %v: %s", code, *ran, h.stderr)
+	}
+	if made := h.keygen.made.Load(); made != 1 {
+		t.Errorf("%d keys made", made)
+	}
 }
 
 func TestLinkedServersOfAnotherPlatformAreNotUsed(t *testing.T) {
@@ -440,7 +557,7 @@ func TestLinkedServersOfAnotherPlatformAreNotUsed(t *testing.T) {
 	t.Cleanup(other.Close)
 	h.env["CW_URL"] = other.URL
 	for _, ref := range []string{"41", "web-1"} {
-		stopped(t, h, h.run("servers", "ssh", ref), ran, ref+" is not linked to your key, as far as cw knows")
+		stopped(t, h, h.run("servers", "ssh", ref), ran, ref+" is linked to no key of yours, as far as cw knows")
 	}
 }
 
@@ -468,6 +585,33 @@ func TestABrokenListOfLinkedServersIsSaidAndWrittenAnew(t *testing.T) {
 	}
 }
 
+// keptLinks is what cw keeps of the platform at base, "<key's name>: <id>, …" per key.
+func keptLinks(t *testing.T, h *harness, base string) string {
+	t.Helper()
+	lists, err := readLinked(sshFolder(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, list := range lists {
+		if list.Platform != base {
+			continue
+		}
+		var ids []string
+		for _, server := range list.Servers {
+			ids = append(ids, server.ID.String())
+		}
+		name := map[bool]string{true: "laptop", false: "desk"}[sameKey(list.PublicKey, publicKey)]
+		if sameKey(list.PublicKey, ownPublic) {
+			name = "asking"
+		}
+		keys = append(keys, name+": "+strings.Join(ids, ", "))
+	}
+	return strings.Join(keys, "; ")
+}
+
+// Each server is kept with the key it holds, whichever key the certificate was
+// asked with; one without a key holds that one.
 func TestLinkedServersAreKeptPerPlatformAndKey(t *testing.T) {
 	p := newLinkedPlatform(t, linkedWeb())
 	h, _ := signedIn(t, p)
@@ -475,45 +619,39 @@ func TestLinkedServersAreKeptPerPlatformAndKey(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("%v %v: not a file of the person's own", info, err)
 	}
-	lists, err := readLinked(sshFolder(h))
-	if err != nil || len(lists) != 1 || lists[0].Platform != p.URL || !sameKey(lists[0].PublicKey, publicKey) {
-		t.Fatalf("kept %+v %v", lists, err)
-	}
-	// Lists of another key and another platform are there too.
-	lists = append(lists,
-		linkedList{Platform: p.URL, PublicKey: otherKey, Servers: lists[0].Servers},
-		linkedList{Platform: "https://other.example", PublicKey: publicKey, Servers: lists[0].Servers})
-	raw, _ := json.Marshal(lists)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	// Another platform's list, and what cw 0.22 kept: the key on the list only.
+	mark := tokenMark(goodToken)
+	raw := `[{"platform":"https://other.example","public_key":"` + publicKey + `","servers":[{"id":"41","name":"web-1"}]},
+		{"platform":"` + p.URL + `","public_key":"` + publicKey + `","servers":[{"id":"41","token":"` + mark + `","valid_until":"` + inDays(9) + `"}]},
+		{"platform":"` + p.URL + `","public_key":"` + otherKey + `","servers":[{"id":"43","token":"` + mark + `","valid_until":"` + inDays(9) + `"}]}]`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	held := func(want ...int) {
-		t.Helper()
+	desk := []any{"public_key", otherKey, "key_name", "desk"}
+	for _, step := range []struct {
+		held []map[string]any
+		want string
+	}{
+		{nil, "laptop: 41; desk: 43"}, // a platform that does not say
+		{[]map[string]any{linkedWeb(), linkedWeb("id", "42"), linkedWeb(desk...)}, "laptop: 41, 42; desk: 41"},
+		{[]map[string]any{linkedWeb(append(desk, "id", "42")...)}, "desk: 42"},
+		{[]map[string]any{linkedWeb("public_key", "", "key_name", "")}, "asking: 41"},
+		{[]map[string]any{}, ""},
+	} {
+		p.held = nil
+		if step.held != nil {
+			p.held = step.held
+		}
 		if code := h.run("servers", "ssh", "41"); code != 0 {
 			t.Fatalf("exit %d: %s", code, h.stderr)
 		}
-		lists, err := readLinked(sshFolder(h))
-		got := []int{0, 0, 0}
-		for _, list := range lists {
-			switch {
-			case list.Platform != p.URL:
-				got[2] = len(list.Servers)
-			case sameKey(list.PublicKey, otherKey):
-				got[1] = len(list.Servers)
-			default:
-				got[0] = len(list.Servers)
-			}
+		if got := keptLinks(t, h, p.URL); got != step.want {
+			t.Errorf("kept %q, want %q", got, step.want)
 		}
-		if err != nil || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
-			t.Errorf("kept %v (this key, the other key, the other platform), want %v (%v)", got, want, err)
+		if got := keptLinks(t, h, "https://other.example"); got != "laptop: 41" {
+			t.Errorf("another platform's: %q", got)
 		}
 	}
-	p.held = nil // an older platform
-	held(1, 1, 1)
-	p.held = []map[string]any{linkedWeb(), linkedWeb("id", "42")}
-	held(2, 1, 1)
-	p.held = []map[string]any{}
-	held(0, 1, 1)
 }
 
 // An answer names the servers of its token's namespaces: another token's stay
@@ -523,7 +661,7 @@ func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
 	h, _ := signedIn(t, p)
 	dir := sshFolder(h)
 	c := &platform.Client{Base: p.URL, Token: "another"}
-	login := sshLogin{public: publicKey, dir: dir}
+	login := sshLogin{key: sshKey{public: ownPublic}, dir: dir}
 	keep := func(want string, servers ...linkedServer) {
 		t.Helper()
 		h.app.keepLinked(c, login, &servers)
@@ -540,11 +678,11 @@ func TestLinkedServersOfAnotherTokenStay(t *testing.T) {
 	}
 	now := time.Now()
 	h.app.clock = func() time.Time { return now.Add(time.Hour) } // old-1 has ended
-	db := linkedServer{ID: "42", Name: "db-1", Host: "192.0.2.42", ValidUntil: inDays(9)}
+	db := linkedServer{ID: "42", Name: "db-1", Host: "192.0.2.42", ValidUntil: inDays(9), PublicKey: publicKey}
 	keep("42 192.0.2.42, 41 192.0.2.9", db)
 	keep("41 192.0.2.9") // this token's own are what its last answer says
-	keep("41 192.0.2.77", linkedServer{ID: "41", Name: "web-1", Host: "192.0.2.77", ValidUntil: inDays(9)})
-	never := linkedServer{ID: "44", Name: "app-1", Host: "192.0.2.44", ValidUntil: "2100-01-01 00:00:00"}
+	keep("41 192.0.2.77", linkedServer{ID: "41", Name: "web-1", Host: "192.0.2.77", ValidUntil: inDays(9), PublicKey: publicKey})
+	never := linkedServer{ID: "44", Name: "app-1", Host: "192.0.2.44", ValidUntil: "2100-01-01 00:00:00", PublicKey: publicKey}
 	keep("44 192.0.2.44", never)
 	c.Token = "a third"
 	h.app.clock = func() time.Time { return now.AddDate(0, 0, 29) }
@@ -621,8 +759,64 @@ func TestANewLinkIsSaidOnce(t *testing.T) {
 	for range 3 { // the certificate has run out each time
 		h.run("servers", "ssh", "41")
 	}
-	if got := strings.Count(h.stderr.String(), "your key is linked to"); len(p.asked) != 3 || got != 1 {
+	if got := strings.Count(h.stderr.String(), "is linked to web-1"); len(p.asked) != 3 || got != 1 {
 		t.Errorf("%d certificates, said %d times: %s", len(p.asked), got, h.stderr)
+	}
+}
+
+// cw knows the key's name, never where it is: it prints the line to fill in,
+// for the servers no variable names a key for.
+func TestANewLinkComesWithTheLineToAdd(t *testing.T) {
+	db := []any{"id", "srv_7k2m9xq4pzta", "name", "db-1"}
+	desk := []any{"public_key", otherKey, "key_name", "desk\n\x1b[2J"}
+	line := func(key, name string) string {
+		return "cw: for that, cw needs the path of " + key + " in " + name + ", set in your shell's profile: export " + name + "=<its path>\n"
+	}
+	for name, tc := range map[string]struct {
+		held []map[string]any
+		env  string
+		want string
+	}{
+		"one key": {[]map[string]any{linkedWeb(), linkedWeb(db...)}, "", line(`your key "laptop"`, "CW_SERVER_SSH")},
+		"a key per server": {[]map[string]any{linkedWeb(), linkedWeb(append(db, desk...)...)}, "",
+			line(`your key "laptop"`, "CW_SERVER_SSH") + line(`your key "desk [2J"`, "CW_SERVER_SSH_srv_7k2m9xq4pzta")},
+		"two keys on one server":      {[]map[string]any{linkedWeb(), linkedWeb(desk...)}, "", line(`your key "laptop"`, "CW_SERVER_SSH")},
+		"the key most servers hold":   {[]map[string]any{linkedWeb(desk...), linkedWeb(), linkedWeb(db...)}, "", line(`your key "laptop"`, "CW_SERVER_SSH")},
+		"a key without a name":        {[]map[string]any{linkedWeb("key_name", "")}, "", line("a key of yours", "CW_SERVER_SSH")},
+		"every server's key is set":   {[]map[string]any{linkedWeb(), linkedWeb(db...)}, "CW_SERVER_SSH", ""},
+		"this server's key is set":    {[]map[string]any{linkedWeb()}, "CW_SERVER_SSH_41", ""},
+		"another server's is set":     {[]map[string]any{linkedWeb(), linkedWeb(db...)}, "CW_SERVER_SSH_41", line(`your key "laptop"`, "CW_SERVER_SSH")},
+		"an id that is not one":       {[]map[string]any{linkedWeb("id", "x; reboot")}, "", ""},
+		"nothing newly linked at all": {nil, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newLinkedPlatform(t, tc.held...)
+			h, _ := sshHarness(t, p.Server)
+			delete(h.env, "CW_SERVER_SSH")
+			if tc.env != "" {
+				h.env[tc.env] = "/some/key"
+			}
+			for range 2 {
+				if code := h.run("servers", "ssh", "41"); code != 0 {
+					t.Fatalf("exit %d: %s", code, h.stderr)
+				}
+			}
+			said := ""
+			for _, line := range strings.SplitAfter(h.stderr.String(), "\n") {
+				if strings.Contains(line, "needs the path") {
+					said += line
+				}
+			}
+			if said != tc.want {
+				t.Errorf("said\n got %q\nwant %q", said, tc.want)
+			}
+			if read := h.keygen.readOutside(h); len(read) != 0 {
+				t.Errorf("read %q", read)
+			}
+		})
+	}
+	if got, want := setVariable("windows", "CW_SERVER_SSH"), "in CW_SERVER_SSH, set once in a terminal: setx CW_SERVER_SSH <its path>"; got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 
@@ -711,7 +905,7 @@ func (q *question) at(h *harness) {
 func offering(t *testing.T, ends string) (*linkedPlatform, string) {
 	t.Helper()
 	p := newLinkedPlatform(t)
-	address := p.URL + "/dashboard/server/41?menu=users&link_key=1"
+	address := p.URL + "/dashboard/server/41?menu=users&link_key=new"
 	p.link = map[string]any{"offer": true, "ends": ends, "url": address}
 	return p, address
 }
@@ -728,7 +922,7 @@ func TestTheOfferToLinkIsAskedOnce(t *testing.T) {
 					t.Fatalf("exit %d: %s", code, h.stderr)
 				}
 			}
-			want := "cw: your key is not linked to web-1; linked, it signs you in as root when " + p.host() + " does not answer\n" +
+			want := "cw: no key of yours is linked to web-1; a linked one signs you in as root when " + p.host() + " does not answer\n" +
 				"Link it now? [y/N] (10 s) "
 			if len(p.asked) != 2 || len(q.asked) != 1 || q.asked[0] != want || q.wait != 10*time.Second {
 				t.Errorf("%d certificates, asked %q for %s, want once %q", len(p.asked), q.asked, q.wait, want)
@@ -789,7 +983,7 @@ func TestAnEndingLinkIsAskedAboutAgain(t *testing.T) {
 	}
 }
 
-func TestEachKeyIsAskedAboutOnItsOwn(t *testing.T) {
+func TestEachServerIsAskedAboutOnItsOwn(t *testing.T) {
 	p, address := offering(t, "")
 	h, _ := sshHarness(t, p.Server)
 	q := &question{}
@@ -800,12 +994,18 @@ func TestEachKeyIsAskedAboutOnItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, about := range []struct{ id, key string }{
-		{"41", publicKey}, {"42", publicKey}, {"41", otherKey}, {"41", publicKey}, {"42", publicKey}, {"41", otherKey},
-	} {
-		h.app.offerLink(c, sshServer{id: about.id, typed: about.id}, sshLogin{public: about.key, dir: dir}, offer)
-		if want := min(i+1, 3); len(q.asked) != want {
-			t.Fatalf("step %d: asked %d times, want %d", i+1, len(q.asked), want)
+	// What cw 0.22 kept says which key it asked about: the server counts.
+	kept := `[{"platform":"` + p.URL + `","server":"43","public_key":"` + publicKey + `","ends":""}]`
+	if err := os.WriteFile(filepath.Join(dir, linkAnswersFile), []byte(kept), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct {
+		id   string
+		want int
+	}{{"41", 1}, {"42", 2}, {"41", 2}, {"43", 2}, {"42", 2}} {
+		h.app.offerLink(c, sshServer{id: step.id, typed: step.id}, sshLogin{dir: dir}, offer)
+		if len(q.asked) != step.want {
+			t.Fatalf("step %d: asked %d times, want %d", i+1, len(q.asked), step.want)
 		}
 	}
 }
@@ -969,7 +1169,7 @@ func TestAfterAYesASignInDuringTheFirstOneLearnsOfTheLink(t *testing.T) {
 	if code := h.run("servers", "ssh", "41"); code != 0 || len(p.asked) != 2 {
 		t.Fatalf("exit %d, %d certificates, want 2: %s", code, len(p.asked), h.stderr)
 	}
-	want := "cw: your key is linked to web-1: with -u root it signs you in there when " + p.host() + " does not answer\n"
+	want := "cw: your key \"laptop\" is linked to web-1: with -u root it signs you in there when " + p.host() + " does not answer\n"
 	if lists, err := readLinked(sshFolder(h)); err != nil || len(lists.find(p.URL, "web-1")) != 1 ||
 		strings.Count(h.stderr.String(), want) != 1 {
 		t.Errorf("kept %v %v, stderr %q", lists, err, h.stderr)

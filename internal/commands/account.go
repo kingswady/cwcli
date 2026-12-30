@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,12 @@ type whoamiData struct {
 		Code  string `json:"code"`
 		Level string `json:"level"`
 	} `json:"namespaces"`
+	// Computers are the caller's computers cw may sign in from (computer.go);
+	// nil from a platform before them.
+	Computers *struct {
+		Approved   []string `json:"approved"`
+		ApproveURL string   `json:"approve_url"`
+	} `json:"computers"`
 }
 
 func (a *App) login(args []string) error {
@@ -70,11 +77,22 @@ func (a *App) login(args []string) error {
 
 // checkToken asks /whoami; a token without that function is still a valid token.
 func checkToken(c *platform.Client) (*whoamiData, error) {
-	raw, err := c.Get("/whoami", nil)
-	var refused *platform.APIError
-	if errors.As(err, &refused) && refused.Code == "function_not_allowed" {
+	me, err := identity(context.Background(), c)
+	if functionNotAllowed(err) {
 		return nil, nil
 	}
+	return me, err
+}
+
+// functionNotAllowed: the token does not hold the function it called.
+func functionNotAllowed(err error) bool {
+	var refused *platform.APIError
+	return errors.As(err, &refused) && refused.Code == "function_not_allowed"
+}
+
+// identity is who the token acts as, from /whoami.
+func identity(ctx context.Context, c *platform.Client) (*whoamiData, error) {
+	raw, err := c.GetContext(ctx, "/whoami", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +117,11 @@ func (a *App) readToken(target string, fromStdin bool) (string, error) {
 
 func (a *App) logout(args []string) error {
 	fs := a.newFlags("logout")
+	fs.Usage = func() {
+		fmt.Fprint(a.stderr, "Usage: cw logout\n\n"+
+			"Forgets the saved token and deletes cw's own key for the platform: the next sign-in to a server\n"+
+			"from this computer is approved anew. Remove the computer in My Settings → SSH Keys too.\n")
+	}
 	if _, err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -111,11 +134,18 @@ func (a *App) logout(args []string) error {
 	}
 	cfg := a.loadConfig()
 	cfg.Forget(base)
-	if err := a.saveConfig(cfg); err != nil {
-		return err
+	saveErr := a.saveConfig(cfg)
+	if saveErr != nil {
+		saveErr = fmt.Errorf("the token is forgotten, but saving the config failed: %w", saveErr)
+	} else {
+		fmt.Fprintf(a.stdout, "Logged out of %s. Revoke the token in My Settings → API Tokens if it may have leaked.\n", base)
 	}
-	fmt.Fprintf(a.stdout, "Logged out of %s. Revoke the token in My Settings → API Tokens if it may have leaked.\n", base)
-	return nil
+	// Last: once the key is gone nothing else may keep cw from saying so.
+	hadKey, keyErr := a.forgetOwnKey(base)
+	if hadKey {
+		fmt.Fprintln(a.stdout, "cw's key on this computer is deleted: remove the computer in My Settings → SSH Keys too.")
+	}
+	return errors.Join(saveErr, keyErr)
 }
 
 func (a *App) whoami(args []string) error {

@@ -16,7 +16,7 @@ cmd/cw                    entry point: builds commands.App with the version, run
 
 | Package      | Owns                                                                                     | May import                          |
 | ------------ | ---------------------------------------------------------------------------------------- | ----------------------------------- |
-| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `ssh` + `linked` + `question_*` + `appshell`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
+| `commands`   | every command (`account`, `resources` + `details`, `restorepoints`, `logs`, `ssh` + `computer` + `linked` + `question_*` + `appshell`, `attention`, `writes` + `updates` + `build` + `baseimage` + `imports`, `completion`, `update`, `mcp`) and `cli.go` | all of the below |
 | `mcpbridge`  | `Bridge`: forwards an AI client's messages with the MCP headers the platform checks; runs a change's confirmation for a 2025 client (`confirm.go`) | — |
 | `selfupdate` | `LatestTag`, `Fetch`, `ReplaceExecutable`, `Newer`                                         | `platform`                          |
 | `upload`     | `Target.Status`/`Put`/`Cancel` (no token: the URL's signature is the credential), `Refused`, `NetworkError`, `CheckURL` (https only off this machine), `NewHTTPClient` (no total timeout; a stalled write fails) | `platform` |
@@ -86,11 +86,16 @@ cmd/cw                    entry point: builds commands.App with the version, run
   loop keeps serving), retries with the answer, and drops any `inputResponses` / `requestState` a request
   brought itself: only the form confirms. At most `maxRounds` questions, each waiting `confirmWait`.
 - **A sign-in** — `commands/ssh.go`: `certificate` (kept, or asked for through `postWriteWithin`) for `cw servers
-  ssh` and `cw apps ssh` (`appshell.go`). `commands/linked.go` is `cw servers ssh` without the platform:
-  `platform.NoAnswer` alone decides that it is silent (a refusal in the API's JSON never is, its own
+  ssh` and `cw apps ssh` (`appshell.go`), always for cw's own key. `commands/computer.go` makes that key with
+  `ssh-keygen`, one per platform (`ssh/cw-key-<host>`), aside and then put in place, and reads its public half
+  from the private one each time, so a key cut off is made anew. A 403 `access_denied` asks `/whoami`: a key not
+  among its `computers.approved` is an unapproved computer (`approveComputer`: the page with `cw_key` and
+  `cw_name`, then `/whoami` every 2 s), else the refusal stands. `commands/linked.go` is `cw servers ssh` without
+  the platform: `platform.NoAnswer` alone decides that it is silent (a refusal in the API's JSON never is, its own
   `internal_error` is), known after
-  `signInPatience`; then a kept certificate signs in, or as root the linked key, the host key always checked
-  (`linkedArgs`). `ssh/linked-servers.json` holds the platform's last `linked_servers` per platform and key
+  `signInPatience`; then a kept certificate signs in, or as root the person's linked key, the host key always
+  checked (`linkedArgs`). `usableLink` is the only place a key of the person's is read: never while the platform
+  answers. `ssh/linked-servers.json` holds the platform's last `linked_servers` per platform and key
   (and per token, by a mark of it: an answer names the servers of its token's namespaces only),
   `ssh/link-answers.json` what was asked. The question waits in `question_unix.go`, with poll and in the
   terminal's own mode: nothing typed for ssh is read, and nothing is asked where that cannot be done.

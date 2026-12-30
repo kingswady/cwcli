@@ -88,7 +88,7 @@ token. `cw whoami` shows when the token expires, and every command warns in its 
 
 The token is kept in the system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on
 Linux). Where there is none, it goes to a file only you can read, next to `cw`'s config. `cw logout` forgets
-it; revoke it in the dashboard if it may have leaked.
+it, and deletes the key cw signs in to servers with; revoke the token in the dashboard if it may have leaked.
 
 ## Read
 
@@ -297,42 +297,72 @@ cw servers ssh web-1 -u root -- df -h    # a command, as root
 cw servers ssh web-1 -u root --reason "disk full on /var"   # say why, in the owners' email
 ```
 
-`cw servers ssh` signs in from this machine with a certificate the platform signs for your own key, registered in
-My Settings → SSH Keys. By default it opens the server's shell as odoo, the dashboard's server shell; that takes
-terminal access to the server. `-u root` asks for root, which takes an operator or an Admin of the namespace
-that owns the server's cloud provider. A command after `--` needs `-u root`: the odoo shell opens a shell only.
-A root certificate is emailed to the server's owners (to the operators for staff); `--reason` says why in that
-email (it needs `-u root` and a platform that takes reasons), and always asks for a new certificate, so that the
-email goes out. A certificate lasts as long as the server's setting says (15 minutes by default); cw keeps it per
-server and account and asks again once it runs out. When ssh fails with a kept certificate (a revoked one is
-refused until it runs out, and ssh says only "Permission denied"), cw lets it go: run the command again for a new
-one. While the platform does not answer, cw still uses it where there is no other way in. (Before cw 0.18.0 this was `cw ssh`, which signed in as root.)
+`cw servers ssh` signs in from this machine with a certificate the platform signs for it. By default it opens the
+server's shell as odoo, the dashboard's server shell; that takes terminal access to the server. `-u root` asks for
+root, which takes an operator or an Admin of the namespace that owns the server's cloud provider. A command after
+`--` needs `-u root`: the odoo shell opens a shell only. A root certificate is emailed to the server's owners (to
+the operators for staff); `--reason` says why in that email (it needs `-u root` and a platform that takes reasons),
+and always asks for a new certificate, so that the email goes out. A certificate lasts as long as the server's
+setting says (15 minutes by default); cw keeps it per server and account and asks again once it runs out. When ssh
+fails with a kept certificate (a revoked one is refused until it runs out, and ssh says only "Permission denied"),
+cw lets it go: run the command again for a new one. While the platform does not answer, cw still uses it where
+there is no other way in. (Before cw 0.18.0 this was `cw ssh`, which signed in as root.) The token needs `whoami`
+and `servers.ssh_certificate` ticked.
 
-The key is `--key`, else the path in `CW_SERVER_SSH_<server id>` (the id `cw servers` lists), else the path in
-`CW_SERVER_SSH`. The token needs `servers.ssh_certificate` ticked.
+### Approve this computer
+
+cw signs in with an SSH key of its own, which it makes on this computer: one per platform, in cw's folder. It
+opens nothing by itself: no server knows it, and the platform signs a certificate for it only once you approved
+the computer. The first `cw servers ssh` or `cw apps ssh` asks for that:
+
+```
+cw: www.cloudwady.com does not know this computer yet: approve it once in the browser, as ana@acme.test, when it shows the code 7F3A-91C2
+cw: opening https://www.cloudwady.com/…
+cw: waiting for the approval by ana@acme.test, 5 minutes at most (Ctrl-C stops)
+```
+
+Approve it there, signed in as the account cw names, with your password and two-factor code, when the page shows
+the same code; cw then goes on with the sign-in. In a script cw does not wait: it prints the address and the code,
+and fails. The address can be opened on any computer.
+My Settings → SSH Keys lists your computers; one you remove there gets no more certificates. `cw logout` deletes
+the platform's key from this computer.
+
+**cw reads no key file of yours** but the one you name for the time the platform is down, and only then. The `ssh`
+it starts still follows your `~/.ssh/config`, so a `ProxyJump` there goes on working. It signs in with the
+certificate or not at all: a key you named there is not tried when a server refuses it.
 
 ### When the platform does not answer
 
 A certificate is signed per sign-in, so there is none to be had while the platform is down. For that time you can
-link your key to a server (My Settings → SSH Keys): the server then takes the key itself, for root only, until
+link your own key to a server (My Settings → SSH Keys): the server then takes the key itself, for root only, until
 you remove it or the end you chose while linking has come. Whoever may ask for root there may link one.
 
-| The platform                                                                   | What `cw servers ssh` does                                                |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| signs a certificate                                                            | signs in with it                                                          |
-| does not answer: no connection, silent for 15 seconds, or a page not its API's | signs in with a certificate it kept, else (`-u root`) with the linked key |
-| breaks down over the request (HTTP 500)                                        | the same                                                                  |
-| refuses                                                                        | stops; the linked key is not tried                                        |
+| The platform                                                                   | What `cw servers ssh` does                                                 |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| signs a certificate                                                            | signs in with it                                                           |
+| does not answer: no connection, silent for 15 seconds, or a page not its API's | signs in with a certificate it kept, else (`-u root`) with your linked key |
+| breaks down over the request (HTTP 500)                                        | the same                                                                   |
+| refuses                                                                        | stops; the linked key is not tried                                         |
 
-With each new certificate the platform also tells cw which servers hold the key; cw keeps that list, and says when
-a server is new on it: "your key is linked to web-1". So after linking, sign in with cw until it says so: at the
-latest when the certificate it keeps has run out, or at once with `-u root --reason "linked my key"`, which always
-asks for a new one. Without the platform, a server is found by its id or name in that list (one that is not linked
-by its id only, while cw keeps a certificate for it), and its host key is checked against the one the platform
-gave. Without `-u root` cw does not use the linked key and says to add it; `--reason` reaches nobody.
+The linked key is the one `--key` names, else the path in `CW_SERVER_SSH_<server id>` (the id `cw servers` lists),
+else the path in `CW_SERVER_SSH`. cw does not look for a key itself, so set the variable while all is well:
 
-When the key you sign in with could be linked to the server, cw asks once whether to open the page for it, and
-again when the link is about to end. Without an answer within 10 seconds it signs in as before. It does not ask in
+```bash
+export CW_SERVER_SSH=~/.ssh/id_ed25519   # in your shell's profile (Windows: setx CW_SERVER_SSH <path>)
+```
+
+With none set, cw says which key is linked to the server and stops.
+
+With each new certificate the platform also tells cw which servers hold a key of yours; cw keeps that list, and says
+when a server is new on it: `your key "laptop" is linked to web-1`, with the line to add when no variable is set. So
+after linking, sign in with cw until it says so: at the latest when the certificate it keeps has run out, or at once
+with `-u root --reason "linked my key"`, which always asks for a new one. Without the platform, a server is found by
+its id or name in that list (one that is not linked by its id only, while cw keeps a certificate for it), and its
+host key is checked against the one the platform gave. Without `-u root` cw does not use the linked key and says to
+add it; `--reason` reaches nobody.
+
+When no key of yours is linked to a server where you may link one, cw asks once whether to open the page for it, and
+again when a link is about to end. Without an answer within 10 seconds it signs in as before. It does not ask in
 a script or with a command after `--`; on Windows it prints the address instead. `cw apps ssh` has no such way in.
 
 ### An app's shell
@@ -343,10 +373,10 @@ cw apps ssh shop --shell         # Odoo's shell on its database
 ```
 
 `cw apps ssh` opens what the dashboard's app shell opens, from this machine, with a certificate signed the
-same way for your own key. It takes Developer Plus outside production, Maintainer or Admin on production. The
-certificate opens that shell only, so a command after `--` is refused. cw keeps it per app and mode for as
-long as the app's server's setting says. The key is picked as for `cw servers ssh`, by the id of the app's server. The
-token needs `apps.get` and `apps.ssh_certificate` ticked.
+same way, on a computer you approved. It takes Developer Plus outside production, Maintainer or Admin on
+production. The certificate opens that shell only, so a command after `--` is refused. cw keeps it per app and mode
+for as long as the app's server's setting says. The token needs `whoami`, `apps.get` and `apps.ssh_certificate`
+ticked.
 
 ## AI agents (MCP)
 
@@ -390,6 +420,9 @@ cw runs --app shop --state error --json
 My Settings → API Tokens and tick it. Exit codes: `0` success, `1` the platform
 refused or failed (or a run followed with `--wait` failed), `2` a mistake on the command line, `3` `cw attention`
 found something, `4` a run followed with `--wait` was still going at `--timeout`.
+
+`cw servers ssh` and `cw apps ssh` need cw's folder (`~/.config/cw` on Linux) kept between runs: a runner that
+starts empty makes a new key each time, and each new key has to be approved.
 
 ## License
 

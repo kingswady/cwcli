@@ -87,18 +87,23 @@ func Resolve(explicit string, getenv func(string) string, dir string) (base, sou
 	return DefaultURL, FromDefault, nil
 }
 
-// WritePrivateJSON writes value to path readable by this user only. It
+// WritePrivateJSON is WritePrivate of value as JSON.
+func WritePrivateJSON(path string, value any) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WritePrivate(path, append(raw, '\n'))
+}
+
+// WritePrivate writes data to path readable by this user only. It
 // writes a temporary file beside path, 0600 and synced, and renames it over
 // path: a crash or a full disk leaves the previous file whole, and the mode of
 // a file that was there (a restored 0644 copy) never carries over. path's
 // directory — cw's own — is made, or made again, 0700.
-func WritePrivateJSON(path string, value any) error {
+func WritePrivate(path string, data []byte) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("%w: refusing to write %s in the current directory", ErrNoConfigDir, path)
-	}
-	raw, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -111,7 +116,7 @@ func WritePrivateJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	if err := writeSynced(temp, append(raw, '\n')); err != nil {
+	if err := writeSynced(temp, data); err != nil {
 		os.Remove(temp.Name())
 		return err
 	}
