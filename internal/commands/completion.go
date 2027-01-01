@@ -94,7 +94,7 @@ func (a *App) candidates(words []string) []string {
 	}
 	current, before := words[len(words)-1], words[:len(words)-1]
 	if len(before) == 0 {
-		return withPrefix(commandNames(), current)
+		return withPrefix(firstWords(), current)
 	}
 	command := before[0]
 	if len(before) > 1 && slices.Contains(subcommands, command+" "+before[1]) {
@@ -128,6 +128,8 @@ func (a *App) candidates(words []string) []string {
 		return withPrefix([]string{"show", "ssh"}, current)
 	case command == "backups" && len(positional) == 0:
 		return withPrefix([]string{"check", "import", "show"}, current)
+	case command == "vpn" && len(positional) == 0:
+		return withPrefix([]string{"add", "config", "list", "remove"}, current)
 	case command == "maintenance" && len(positional) == 1:
 		return withPrefix([]string{"on", "off"}, current)
 	case len(positional) == 0:
@@ -150,6 +152,19 @@ func commandNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// firstWords are the words a command line starts with: the commands, and the
+// first word of subcommands that is no command of its own (vpn).
+func firstWords() []string {
+	words := commandNames()
+	for _, sub := range subcommands {
+		if first, _, _ := strings.Cut(sub, " "); !slices.Contains(words, first) {
+			words = append(words, first)
+		}
+	}
+	sort.Strings(words)
+	return words
 }
 
 // flagsOf is the flags command defines, read by running it with -h on a

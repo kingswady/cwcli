@@ -41,7 +41,13 @@ var notInAFileName = regexp.MustCompile(`[^a-z0-9.-]`)
 
 // ownKeyPath is where cw keeps its key for the platform at base.
 func ownKeyPath(dir, base string) string {
-	return filepath.Join(dir, "cw-key-"+notInAFileName.ReplaceAllString(strings.ToLower(hostOf(base)), "_"))
+	return filepath.Join(dir, "cw-key-"+hostFileName(base))
+}
+
+// hostFileName is the platform at base in a file's name: its host, lower case,
+// "_" for what a name does not take ("localhost:8011" → "localhost_8011").
+func hostFileName(base string) string {
+	return notInAFileName.ReplaceAllString(strings.ToLower(hostOf(base)), "_")
 }
 
 // ownKey is cw's key for the platform at base, made when there is none that

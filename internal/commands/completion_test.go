@@ -40,6 +40,11 @@ func TestTabCompletesCommandsFlagsAndValues(t *testing.T) {
 		{[]string{"servers", "s"}, "ssh"},
 		{[]string{"apps", "ssh", "shop", "--s"}, "--shell"},
 		{[]string{"apps", "ssh", "shop", "--n"}, "--namespace"},
+		{[]string{"vp"}, "vpn"},
+		{[]string{"vpn", ""}, "remove"},
+		{[]string{"vpn", "add", "--f"}, "--force"},
+		{[]string{"vpn", "list", "--a"}, "--all"},
+		{[]string{"vpn", "remove", "laptop", "--y"}, "--yes"},
 	}
 	for _, c := range cases {
 		got := complete(t, c.words...)

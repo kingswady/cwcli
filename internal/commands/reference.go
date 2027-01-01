@@ -23,12 +23,12 @@ import (
 const referenceCommand = "__reference"
 
 // referenceGroups are the help's sections that list commands, in their order.
-var referenceGroups = []string{"Account", "Read", "Change", "Sign in", "AI agents"}
+var referenceGroups = []string{"Account", "Read", "Change", "Sign in", "VPN", "AI agents"}
 
 // subcommands are the commands of two words the help lists.
 var subcommands = []string{
 	"runs retry", "apps update", "apps update-modules", "apps update-base-image", "apps ssh", "servers ssh",
-	"backups import", "backups check",
+	"backups import", "backups check", "vpn add", "vpn config", "vpn list", "vpn remove",
 }
 
 // continuationSummaries name what a help line without a command of its own
